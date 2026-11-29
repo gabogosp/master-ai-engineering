@@ -61,6 +61,10 @@ Las variables se leen del archivo `.env`. Cualquier variable que falte usa su va
 | `ANCHOR_DETECTION_MODE` | Detector de anclas: `heuristic` (regex) o `llm` (clasificador vía Instructor) | `heuristic` |
 | `COMPRESSION_MODEL` | Modelo barato (siempre OpenAI) para summarizer, Critic y anclas en modo `llm` | `gpt-4o-mini` |
 | `BOSS_MAX_ITERATIONS` | Tope de iteraciones actor+critic en el flujo Actor-Critic-Boss | `3` |
+| `GRAPH_MODEL` | Modelo de los tres pasos con LLM del grafo de estimación | `gpt-5-mini` |
+| `GRAPH_REASONING_EFFORT` | Esfuerzo de razonamiento de esos pasos (`minimal`, `low`, `medium`, `high`) | `low` |
+| `GRAPH_MATCHES_PER_COMPONENT` | Referencias candidatas que se conservan por componente | `4` |
+| `LOGFIRE_TOKEN` | Si se define, las trazas se envían también a Logfire; sin él todo queda local | sin valor |
 
 Con **una sola** API key de LLM configurada, el servicio funciona sin fallback. Con las dos, si el proveedor primario falla (rate limit, error 5xx, timeout), el [Router de LiteLLM](https://docs.litellm.ai/) reintenta automáticamente con el otro proveedor — incluso en las llamadas de salida estructurada (ver más abajo).
 
@@ -495,6 +499,26 @@ PYTHONPATH=. uv run python scripts/run_agent.py evals/agent/transcripts/complex.
 
 El diseño, la traza de la transcripción compleja y las limitaciones observadas están en `agente-estimacion.md`.
 
+## Grafo de estimación
+
+`POST /estimate/graph` ejecuta el mismo flujo de estimación como un grafo de LangGraph: `extract_requirements → classify_components → search_budgets → generate_estimate → validate_and_consolidate`, y una arista condicional que cierra con `status = "validated"` o `"needs_review"`. El estado es un `TypedDict` con acumuladores, cada ejecución se guarda en el PostgreSQL del proyecto (checkpointer con `thread_id` igual al `estimation_id`) y cada nodo abre un span de Logfire. El LLM solo elige qué referencias son comparables; las horas las calcula el código.
+
+```bash
+python3 -c "import json,sys; print(json.dumps({'transcript': open(sys.argv[1]).read()}))" \
+  evals/agent/transcripts/logistics_platform.txt \
+  | curl -X POST localhost:8000/estimate/graph -H "Content-Type: application/json" -d @-
+
+curl localhost:8000/estimate/graph/<estimation_id>   # estado persistido de una ejecución
+```
+
+Para ver la traza de una ejecución (árbol de spans con duraciones, sin cuenta ni token de Logfire):
+
+```bash
+PYTHONPATH=. uv run python scripts/run_graph.py evals/agent/transcripts/complex.txt --out evals/graph/trace_complex.txt
+```
+
+El diseño, los resultados, los tiempos por nodo y las limitaciones están en `grafo-estimacion.md`.
+
 ## Estructura
 
 ```
@@ -512,13 +536,15 @@ master-ai-engineering/
 ├── scripts/
 │   ├── seed_corpus.py             # Ingesta data/budgets_sample.json completo, un POST /embeddings/ingest por presupuesto (idempotente)
 │   ├── query_examples.py          # Ejercita POST /search con 5 queries representativas del corpus
-│   └── run_agent.py               # Ejecuta el agente de estimación sobre una transcripción e imprime su traza
+│   ├── run_agent.py               # Ejecuta el agente de estimación sobre una transcripción e imprime su traza
+│   └── run_graph.py               # Ejecuta el grafo de estimación y escribe su traza local (árbol de spans)
 ├── evals/
 │   ├── dataset.py                # GoldenCase + load_dataset()
 │   ├── golden_dataset.json       # 16 casos dorados
 │   ├── metrics.py                # SchemaAdherenceMetric, CostBoundsMetric, ContentRecallMetric
 │   ├── run.py                     # CLI: uv run python -m evals.run --mode actor|acb
 │   ├── agent/                     # Transcripciones de prueba del agente y la traza de la compleja
+│   ├── graph/                     # Trazas locales del grafo de estimación (una por transcripción)
 │   └── stress/
 │       ├── scenarios.py           # 3 perfiles multi-turno (growing/pivot/contradiction) para el stress-test del CAG
 │       └── fixtures/
@@ -586,6 +612,7 @@ master-ai-engineering/
 │   │   ├── metadata_extraction.py # Segunda llamada al LLM que extrae project_metadata
 │   │   └── cache.py                # Cache exact-match sobre Redis
 │   ├── db.py                      # Engine + async_sessionmaker de SQLAlchemy sobre DATABASE_URL, dependency get_session
+│   ├── graph/                     # Grafo de estimación (LangGraph): state, nodes, build, runtime (checkpointer Postgres), observability (Logfire), router
 │   └── embedding_pipeline/        # Chunking, embeddings y búsqueda semántica sobre presupuestos históricos
 │       ├── schemas.py             # Budget, BudgetComponent, Chunk, EmbeddedChunk, IngestRequest/Response, SearchRequest/Response
 │       ├── chunker.py             # JSONStructuralChunker: 1 componente = 1 chunk
@@ -616,6 +643,7 @@ Todos corren con mocks de LLM (sin API keys reales para generar estimaciones) y 
 - **Compresión** (`test_compression.py`): el detector heurístico de anclas matchea/no matchea; la política no hace nada bajo el tope, evicta a resumen o promueve a ancla según corresponda, es idempotente.
 - **`ConversationHistory`** (`test_sessions.py`): `to_messages_list` nunca deja dos mensajes del mismo rol consecutivos (el resumen se fusiona, no se agrega aparte).
 - **Boss** (`test_boss.py`): acepta en la primera pasada, itera y después acepta, sintetiza en `reject` y al agotar el presupuesto de iteraciones, el piso de confianza sintetizada nunca cruza el umbral de "Out of scope:".
+- **Grafo de estimación** (`tests/graph/`, sin red): orden de los nodos, cálculo desde las referencias elegidas, las dos salidas de la arista condicional, acumuladores, búsqueda fallida, aislamiento de hilos del checkpointer, endpoint y un span por nodo.
 - **Framework de evals** (`test_evals.py`): el dataset dorado carga completo (16 casos, ids únicos) y cada métrica (`SchemaAdherenceMetric`, `CostBoundsMetric`, `ContentRecallMetric`) se prueba por separado con resultados sintéticos.
 
 ## Cómo mejorar las estimaciones
