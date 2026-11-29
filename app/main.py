@@ -5,6 +5,9 @@ from fastapi import FastAPI
 from app.config import settings
 from app.agent.router import router as agent_router
 from app.embedding_pipeline.router import router as embeddings_router
+from app.graph.observability import configure_observability
+from app.graph.router import router as graph_router
+from app.graph.runtime import lifespan
 from app.grounded_estimation.router import router as grounded_estimation_router
 from app.logging_config import configure_logging
 from app.routers import estimations, sessions
@@ -23,6 +26,7 @@ app = FastAPI(
         "se inyectan directamente en el prompt del LLM."
     ),
     version="0.1.0",
+    lifespan=lifespan,
 )
 
 app.include_router(estimations.router, prefix="/api/v1")
@@ -30,6 +34,8 @@ app.include_router(sessions.router, prefix="/api/v1")
 app.include_router(embeddings_router)
 app.include_router(grounded_estimation_router)
 app.include_router(agent_router)
+app.include_router(graph_router)
+configure_observability(app)
 
 
 @app.get("/health", tags=["health"])
