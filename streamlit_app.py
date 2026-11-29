@@ -5,6 +5,7 @@ import httpx
 import streamlit as st
 
 from app.config import settings
+from app.graph.diagram import graph_diagram
 from app.prompts.loader import render_estimation_prompt
 from app.schemas import DetailLevel, EstimationRequest, OutputFormat, ProjectType
 
@@ -361,6 +362,141 @@ def render_agent_result(body: dict) -> None:
         st.code(body["rendered_trace"], language=None, wrap_lines=True)
 
 
+GRAPH_STATUS_LABELS = {
+    "validated": "✅ Estimación validada",
+    "needs_review": "⚠️ Requiere revisión",
+}
+GRAPH_TIMEOUT_SECONDS = 600.0
+GRAPH_SAMPLES_DIR = Path(__file__).parent / "evals" / "agent" / "transcripts"
+GRAPH_SAMPLES = {
+    "— Escribir o pegar una transcripción —": None,
+    "Ejemplo simple (1 componente)": "simple.txt",
+    "Ejemplo complejo: reparto y SAP": "complex.txt",
+    "Ejemplo complejo: plataforma logística": "logistics_platform.txt",
+}
+def load_graph_sample() -> None:
+    """Callback of the sample selector: copies the chosen transcript into the
+    text box. If the file is unavailable, the text is left as it is."""
+    filename = GRAPH_SAMPLES.get(st.session_state.get("graph_sample"))
+    if filename is None:
+        return
+    try:
+        st.session_state.graph_transcript = (GRAPH_SAMPLES_DIR / filename).read_text(encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _backend_request(method: str, path: str, **kwargs) -> dict:
+    """Blocking call to a top-level route of the service; failures become
+    RuntimeError with a message ready to show."""
+    url = f"{settings.backend_url}{path}"
+    try:
+        with httpx.Client(timeout=httpx.Timeout(GRAPH_TIMEOUT_SECONDS)) as client:
+            response = client.request(method, url, **kwargs)
+    except httpx.RequestError as exc:
+        raise RuntimeError(f"No se pudo conectar con el servicio: {exc}") from exc
+
+    if response.status_code != 200:
+        detail = response.text
+        if "application/json" in response.headers.get("content-type", ""):
+            detail = response.json().get("detail", detail)
+        raise RuntimeError(f"Error {response.status_code}: {detail}")
+    return response.json()
+
+
+def call_graph_estimate(payload: dict) -> dict:
+    """POST /estimate/graph. The graph chains three model calls, so the timeout
+    is as long as the agent's."""
+    return _backend_request("POST", "/estimate/graph", json=payload)
+
+
+def fetch_graph_state(estimation_id: str) -> dict:
+    """GET /estimate/graph/{id}: the state checkpointed in Postgres."""
+    return _backend_request("GET", f"/estimate/graph/{estimation_id.strip()}")
+
+
+def render_graph_result(body: dict) -> None:
+    """Shows the graph's estimate: status and path taken, totals, hours per
+    component with their references, validation issues and assumptions."""
+    estimate = body["estimate"]
+    components = estimate["components"]
+    unbudgeted = estimate["unbudgeted_components"]
+    issues = body["validation"]["issues"]
+
+    if body["status"] == "validated":
+        st.success(GRAPH_STATUS_LABELS["validated"])
+    else:
+        st.warning(
+            f"{GRAPH_STATUS_LABELS['needs_review']}: la validación encontró "
+            f"{len(issues)} {'problema' if len(issues) == 1 else 'problemas'}."
+        )
+
+    cols = st.columns(4)
+    cols[0].metric("Total estimado (h)", f"{estimate['total_hours']:g}")
+    cols[1].metric("Requisitos", len(body["requirements"]))
+    cols[2].metric("Componentes", len(components))
+    cols[3].metric("Componentes sin referencia", len(unbudgeted))
+    st.caption(f"Identificador de la ejecución (thread_id): `{body['estimation_id']}`")
+
+    st.markdown("**Recorrido del grafo**")
+    st.graphviz_chart(graph_diagram(body["status"]), width="stretch")
+
+    if unbudgeted:
+        st.info(
+            "Sin referencia comparable en el archivo histórico: "
+            + ", ".join(unbudgeted)
+            + ". Se cuentan como 0 horas, así que el total es un mínimo."
+        )
+
+    st.dataframe(
+        [
+            {
+                "Componente": component["name"],
+                "Categoría": component["category"],
+                "Horas": component["hours"],
+                "Referencias": ", ".join(component["reference_budget_ids"]) or "—",
+                "Estado": "✅ Con referencia" if component["has_references"] else "➖ Sin referencia",
+            }
+            for component in components
+        ],
+        hide_index=True,
+        width="stretch",
+    )
+    for component in components:
+        with st.expander(f"{component['name']} · {component['hours']:g} h"):
+            st.markdown(component["rationale"])
+
+    if issues:
+        st.markdown("**Problemas de la validación**")
+        for issue in issues:
+            where = f"{issue['component']}: " if issue["component"] else ""
+            st.markdown(f"- `{issue['code']}` · {where}{issue['message']}")
+    if body["errors"]:
+        st.markdown("**Avisos durante la ejecución**")
+        for error in body["errors"]:
+            st.markdown(f"- {error}")
+    if estimate["assumptions"]:
+        st.markdown("**Supuestos**")
+        for assumption in estimate["assumptions"]:
+            st.markdown(f"- {assumption}")
+
+    with st.expander(f"Requisitos extraídos ({len(body['requirements'])})"):
+        for requirement in body["requirements"]:
+            st.markdown(f"- {requirement}")
+
+
+def render_graph_state(state: dict) -> None:
+    """Shows what Postgres kept for one execution."""
+    values = state["values"]
+    cols = st.columns(4)
+    cols[0].metric("Estado final", GRAPH_STATUS_LABELS.get(values.get("status"), values.get("status") or "—"))
+    cols[1].metric("Nodos pendientes", len(state["next_nodes"]))
+    cols[2].metric("Referencias acumuladas", len(values.get("budget_matches", [])))
+    cols[3].metric("Avisos acumulados", len(values.get("errors", [])))
+    with st.expander("Estado completo guardado (JSON)"):
+        st.json(values, expanded=False)
+
+
 # --- Barra lateral: observabilidad de la última llamada (estimación rápida) ---
 with st.sidebar:
     st.header("🧠 Observabilidad")
@@ -377,8 +513,14 @@ render_prompt_preview(
 render_metrics(metrics_placeholder, st.session_state.get("last_metrics"))
 
 
-tab_quick, tab_conversation, tab_grounded, tab_agent = st.tabs(
-    ["⚡ Estimación rápida", "💬 Conversación", "🔎 Estimación con fuentes", "🤖 Agente de estimación"]
+tab_quick, tab_conversation, tab_grounded, tab_agent, tab_graph = st.tabs(
+    [
+        "⚡ Estimación rápida",
+        "💬 Conversación",
+        "🔎 Estimación con fuentes",
+        "🤖 Agente de estimación",
+        "🕸️ Grafo de estimación",
+    ]
 )
 
 # --- Pestaña 1: formulario tipado de un solo turno ---
@@ -679,3 +821,73 @@ with tab_agent:
     elif agent_outcome:
         st.subheader("Resultado")
         render_agent_result(agent_outcome["body"])
+
+
+# --- Tab 5: estimation graph (LangGraph, checkpointed in Postgres) ---
+with tab_graph:
+    st.caption(
+        "Pega la transcripción de una reunión. El flujo corre como un grafo de cinco pasos "
+        "(requisitos, componentes, búsqueda, estimación y validación) y cada paso queda "
+        "guardado en Postgres. La estimación termina como validada o a revisión según la "
+        "validación. Puede tardar un minuto o más, y el total puede variar entre ejecuciones."
+    )
+    st.markdown("**El grafo**")
+    st.graphviz_chart(graph_diagram(None), width="stretch")
+    st.selectbox(
+        "Cargar un ejemplo",
+        list(GRAPH_SAMPLES),
+        key="graph_sample",
+        on_change=load_graph_sample,
+    )
+    with st.form("graph_form"):
+        graph_transcript = st.text_area(
+            "Transcripción de la reunión",
+            height=260,
+            key="graph_transcript",
+        )
+        graph_submitted = st.form_submit_button("Ejecutar el grafo")
+
+    if graph_submitted:
+        if len(graph_transcript) < MIN_AGENT_TRANSCRIPT_CHARS:
+            st.session_state.graph_outcome = {
+                "error": f"La transcripción debe tener al menos {MIN_AGENT_TRANSCRIPT_CHARS} caracteres."
+            }
+        else:
+            try:
+                with st.spinner("El grafo está en ejecución (puede tardar un minuto o más)..."):
+                    body = call_graph_estimate({"transcript": graph_transcript})
+                st.session_state.graph_outcome = {"body": body}
+                # The id of the run just finished is offered to the lookup below.
+                st.session_state.graph_lookup_id = body["estimation_id"]
+                st.session_state.pop("graph_state_outcome", None)
+            except RuntimeError as exc:
+                st.session_state.graph_outcome = {"error": str(exc)}
+
+    # Kept in session_state so the result stays visible even if another tab
+    # triggers a rerun.
+    graph_outcome = st.session_state.get("graph_outcome")
+    if graph_outcome and "error" in graph_outcome:
+        st.error(graph_outcome["error"])
+    elif graph_outcome:
+        st.subheader("Resultado")
+        render_graph_result(graph_outcome["body"])
+
+    st.divider()
+    st.subheader("Estado guardado en Postgres")
+    st.caption("Consulta lo que el checkpointer conservó de una ejecución, por su identificador.")
+    with st.form("graph_lookup_form"):
+        lookup_id = st.text_input("Identificador de la ejecución", key="graph_lookup_id")
+        lookup_submitted = st.form_submit_button("Consultar estado guardado")
+    if lookup_submitted:
+        if not lookup_id.strip():
+            st.session_state.graph_state_outcome = {"error": "Indica el identificador de una ejecución."}
+        else:
+            try:
+                st.session_state.graph_state_outcome = {"state": fetch_graph_state(lookup_id)}
+            except RuntimeError as exc:
+                st.session_state.graph_state_outcome = {"error": str(exc)}
+    state_outcome = st.session_state.get("graph_state_outcome")
+    if state_outcome and "error" in state_outcome:
+        st.error(state_outcome["error"])
+    elif state_outcome:
+        render_graph_state(state_outcome["state"])

@@ -82,23 +82,24 @@ La respuesta trae `estimation_id`, `status`, `estimate` (componentes con horas, 
 
 ## 7. Resultados
 
-Modelo `gpt-5-mini` con esfuerzo `low` para los tres pasos con LLM. Dos transcripciones: `complex.txt` (sistema de reparto con SAP, app móvil y panel) y `logistics_platform.txt` (plataforma logística con los mismos cuatro bloques). Las trazas completas están en `evals/graph/`.
+Modelo `gpt-5-mini` con esfuerzo `low` para los tres pasos con LLM. Tres transcripciones: `simple.txt` (monitoreo remoto de pacientes: ingesta de lecturas y alertas), `complex.txt` (sistema de reparto con SAP, app móvil y panel) y `logistics_platform.txt` (plataforma logística con los mismos cuatro bloques). Las trazas completas están en `evals/graph/`.
 
-| Transcripción | Componentes | Total (h) | Sin referencia | Status |
+| Transcripción | Componentes | Totales observados (h) | Sin referencia | Status de la traza |
 |---|---|---|---|---|
-| `complex.txt` | 4 | 442,7 / 494,5 | app móvil | `needs_review` |
-| `logistics_platform.txt` | 4 | 442,7 / 460,0 | app móvil | `needs_review` |
+| `simple.txt` | 1 (en las 3 ejecuciones) | 189,7 / 195,5 / 207,0 | ninguno | `validated` |
+| `complex.txt` | 4 (en las 3 ejecuciones) | 402,4 / 483,0 / 483,0 | app móvil | `needs_review` |
+| `logistics_platform.txt` | 4 o 5 | 322,0 / 448,5 / 494,4 / 494,4 | app móvil | `needs_review` |
 
-La app móvil queda sin referencia porque el corpus (15 presupuestos) no contiene ninguna aplicación de reparto con modo offline, y el selector lo reconoce en lugar de forzar una analogía.
+Las dos salidas de la arista condicional están presentes en las trazas: la transcripción simple termina en `validated` porque su único componente tiene referencia; las otras dos terminan en `needs_review` porque la app móvil no tiene ninguna. El corpus (15 presupuestos) no contiene una aplicación de reparto con modo offline, y el selector lo reconoce en lugar de forzar una analogía.
 
-**Dónde se va el tiempo** (traza de `complex.txt`, 42,3 s en total):
+**Dónde se va el tiempo** (traza de `complex.txt`, 36,9 s en total):
 
 | Nodo | Duración |
 |---|---|
-| `extract_requirements` | 13,7 s |
-| `classify_components` | 7,4 s |
-| `search_budgets` | 9,2 s (7,7 s la primera búsqueda; las otras tres, unos 0,5 s cada una) |
-| `generate_estimate` | 11,9 s |
+| `extract_requirements` | 8,8 s |
+| `classify_components` | 6,9 s |
+| `search_budgets` | 9,4 s (7,8 s la primera búsqueda; las otras tres, entre 0,5 y 0,6 s) |
+| `generate_estimate` | 11,8 s |
 | `validate_and_consolidate` y estado final | < 0,01 s |
 
 Las tres llamadas al modelo concentran el 75 % del tiempo. En la búsqueda, casi todo el coste de la primera componente es la carga del modelo de reranking, que ocurre una sola vez por proceso. Con el modelo ya cargado, las cuatro búsquedas secuenciales suman unos 2 s.
@@ -107,17 +108,21 @@ Las tres llamadas al modelo concentran el 75 % del tiempo. En la búsqueda, casi
 
 - **El LLM elige, el código calcula.** `generate_estimate` pide al modelo posiciones de candidatos, no horas. El esquema de salida no tiene ningún campo de horas.
 - **El nombre del componente no se muestra con su categoría entre paréntesis.** La primera ejecución real dejó todos los componentes en 0 h: al mostrarlos como `Componente (categoría)`, el modelo copió el paréntesis dentro del nombre y ninguna selección coincidía. Los tests con respuestas simuladas no podían detectarlo. Ahora la categoría va en otra línea y los nombres se comparan sin distinguir mayúsculas ni espacios.
-- **El clasificador necesitó acotarse.** Sin restricciones generaba componentes duplicados ("sistema" y "API" del mismo núcleo) y uno que era el proyecto entero. Se añadieron dos reglas al prompt (no repetir un entregable; el proyecto en su conjunto no es un componente) y las ejecuciones pasaron de 5 componentes, con duplicado o inventado, a 4 estables. El total de la transcripción logística pasó de 678,4 h a un rango de 442,7–494,5 h.
+- **El clasificador necesitó acotarse, en tres pasos medidos.** Sin restricciones generaba componentes duplicados ("sistema" y "API" del mismo núcleo) y uno que era el proyecto entero. Con reglas contra duplicados y contra tratar el proyecto como componente, las transcripciones complejas pasaron de 5 componentes a 4. Después, la transcripción simple (que solo pide ingesta y alertas) seguía partiéndose en 5 piezas técnicas (ingesta, almacenamiento, procesamiento, infraestructura) y daba 770 h; una regla para dividir por entregable y no por capa técnica la dejó en 1 componente, estable en tres ejecuciones. Por último, la transcripción logística oscilaba entre 6, 5 y 4 componentes por actividades del propio proceso comercial ("propuesta técnica", "planificación") y por trabajo no pedido (migración de datos); una regla que limita los componentes al trabajo que el cliente pide explícitamente la dejó en 4 o 5.
 - **Estado final en dos nodos terminales** en lugar de fijarlo dentro de `validate_and_consolidate`: la validación solo registra el resultado y la arista condicional decide.
 - **Una búsqueda fallida no detiene la ejecución.** Se anota en `errors`, el componente queda sin referencias y la estimación termina en `needs_review`. No es manejo de errores avanzado (no hay reintentos ni fallback), solo evita perder el resto del trabajo.
 
-## 9. Tests
+## 9. Interfaz
 
-Los tests nuevos (`tests/graph/`, sin red) cubren: el orden de los nodos; el cálculo desde las referencias elegidas y el redondeo; los dos destinos de la arista condicional; la acumulación de `budget_matches` y el orden secuencial de las búsquedas; fragmentos sin horas descartados; búsqueda fallida, posiciones inválidas, componente desconocido, selección sin candidatos y transcripción sin requisitos; aislamiento de hilos del checkpointer; el endpoint (200, 404, 422, 500, 502 y lectura por id); un span por nodo anidado bajo el de la ejecución; y la estructura de los prompts.
+La interfaz de Streamlit tiene una quinta pestaña, "🕸️ Grafo de estimación": selector de ejemplos, cuadro de transcripción y botón de ejecución. El resultado muestra el estado final, el total, el diagrama del grafo con el nodo final alcanzado resaltado, la tabla de componentes con sus referencias, los problemas de la validación, los avisos y los supuestos. Debajo, un formulario consulta por identificador el estado que dejó el checkpointer en Postgres (`GET /estimate/graph/{id}`). El árbol de spans no se muestra ahí: vive en el proceso del servicio y se consulta en los archivos de `evals/graph/`.
 
-## 10. Limitaciones
+## 10. Tests
+
+Los tests nuevos (`tests/graph/`, sin red) cubren: el orden de los nodos; el cálculo desde las referencias elegidas y el redondeo; los dos destinos de la arista condicional; la acumulación de `budget_matches` y el orden secuencial de las búsquedas; fragmentos sin horas descartados; búsqueda fallida, posiciones inválidas, componente desconocido, selección sin candidatos y transcripción sin requisitos; aislamiento de hilos del checkpointer; el endpoint (200, 404, 422, 500, 502 y lectura por id); un span por nodo anidado bajo el de la ejecución; la estructura de los prompts y la coincidencia del diagrama con los nodos del grafo; y, en la interfaz, la pestaña (resultado, avisos, errores, ejemplos y consulta del estado guardado).
+
+## 11. Limitaciones
 
 - **Juicio de comparabilidad variable.** El selector a veces acepta analogías débiles. En la ejecución con `logistics_platform.txt`, la integración con SAP se apoyó en una sincronización de listados de reventa y en una integración FHIR, y el panel de analítica en un panel de equipos asistenciales. Es la misma limitación que se observó en el agente. Mitigarlo con un umbral de relevancia calibrado o con una verificación aparte queda como trabajo futuro.
-- **Variación entre ejecuciones.** Con las mismas transcripciones, los totales cambian de una ejecución a otra (442,7 a 494,5 h en `complex.txt`), por el clasificador y por el selector.
+- **Variación entre ejecuciones.** Con las mismas transcripciones, los totales cambian de una ejecución a otra (de 322,0 a 494,4 h en `logistics_platform.txt`), por el clasificador y por el selector. En esa transcripción el número de componentes también cambia (4 o 5).
 - **Búsqueda secuencial.** Con el modelo de reranking cargado cuesta poco, pero crece linealmente con el número de componentes.
 - **Sin reintentos, fallback, tiempos límite ni intervención humana.** Fuera del alcance actual.

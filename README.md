@@ -233,7 +233,7 @@ Agregar una versión nueva (`v3/`) no requiere tocar el resto del código: el lo
 
 ## Interfaz Web (Streamlit)
 
-`streamlit_app.py` es un **cliente HTTP** del servicio IA (no importa su código Python). Tiene cuatro pestañas, todas bloqueantes (ver nota sobre streaming más arriba):
+`streamlit_app.py` es un **cliente HTTP** del servicio IA (no importa su código Python). Tiene cinco pestañas, todas bloqueantes (ver nota sobre streaming más arriba):
 
 **⚡ Estimación rápida**:
 - Formulario tipado: descripción + `project_type`/`detail_level`/`output_format`/`prompt_version`, y una sección opcional para proyectos de referencia.
@@ -256,6 +256,11 @@ Agregar una versión nueva (`v3/`) no requiere tocar el resto del código: el lo
 - Cuadro para pegar la transcripción de una reunión, un selector con dos transcripciones de ejemplo (simple y compleja), y selectores de modelo (`gpt-5` o `gpt-5-mini`) y de esfuerzo de razonamiento.
 - `POST /estimate/agent` (ruta de primer nivel); ver la sección "Agente de estimación". El timeout del cliente es de 10 minutos, porque el agente encadena varias llamadas al modelo.
 - El resultado muestra el resumen, el total de horas, las iteraciones y búsquedas, una tabla con un componente por fila (horas, referencias y si tiene o no referencia), los supuestos y la traza paso a paso: cada paso se abre para ver su razonamiento, su acción y su observación. Avisa si el agente alcanzó el tope de iteraciones o si las horas finales no coinciden con su último cálculo.
+
+**🕸️ Grafo de estimación**:
+- Cuadro para pegar la transcripción, un selector con tres transcripciones de ejemplo y el diagrama del grafo.
+- `POST /estimate/graph` (ruta de primer nivel); ver la sección "Grafo de estimación". El resultado muestra el estado final (validada o a revisión), el total, el diagrama con el nodo final alcanzado resaltado, la tabla de componentes con sus referencias, los problemas de la validación y los supuestos.
+- Un formulario consulta el estado guardado en Postgres de una ejecución por su identificador (`GET /estimate/graph/{id}`), prellenado con el de la última ejecución.
 
 ## Conversación multi-turno con memoria
 
@@ -511,7 +516,7 @@ python3 -c "import json,sys; print(json.dumps({'transcript': open(sys.argv[1]).r
 curl localhost:8000/estimate/graph/<estimation_id>   # estado persistido de una ejecución
 ```
 
-Para ver la traza de una ejecución (árbol de spans con duraciones, sin cuenta ni token de Logfire):
+La pestaña "🕸️ Grafo de estimación" de Streamlit ejecuta el grafo y consulta el estado guardado. Para ver la traza de una ejecución (árbol de spans con duraciones, sin cuenta ni token de Logfire):
 
 ```bash
 PYTHONPATH=. uv run python scripts/run_graph.py evals/agent/transcripts/complex.txt --out evals/graph/trace_complex.txt
@@ -523,7 +528,7 @@ El diseño, los resultados, los tiempos por nodo y las limitaciones están en `g
 
 ```
 master-ai-engineering/
-├── streamlit_app.py             # Cliente web (4 pestañas: formulario, conversación, estimación con fuentes y agente; todas bloqueantes)
+├── streamlit_app.py             # Cliente web (5 pestañas: formulario, conversación, estimación con fuentes, agente y grafo; todas bloqueantes)
 ├── Dockerfile                    # Imagen del servicio "servicio_ia" (antes solo corría con uv run)
 ├── docker-compose.yml           # Redis Stack + Postgres/pgvector + servicio_ia
 ├── alembic.ini
@@ -612,7 +617,7 @@ master-ai-engineering/
 │   │   ├── metadata_extraction.py # Segunda llamada al LLM que extrae project_metadata
 │   │   └── cache.py                # Cache exact-match sobre Redis
 │   ├── db.py                      # Engine + async_sessionmaker de SQLAlchemy sobre DATABASE_URL, dependency get_session
-│   ├── graph/                     # Grafo de estimación (LangGraph): state, nodes, build, runtime (checkpointer Postgres), observability (Logfire), router
+│   ├── graph/                     # Grafo de estimación (LangGraph): state, nodes, build, runtime (checkpointer Postgres), observability (Logfire), diagram, router
 │   └── embedding_pipeline/        # Chunking, embeddings y búsqueda semántica sobre presupuestos históricos
 │       ├── schemas.py             # Budget, BudgetComponent, Chunk, EmbeddedChunk, IngestRequest/Response, SearchRequest/Response
 │       ├── chunker.py             # JSONStructuralChunker: 1 componente = 1 chunk

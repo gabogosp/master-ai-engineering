@@ -84,11 +84,11 @@ def test_streamlit_initial_render():
 
         assert not at.exception
         assert at.title[0].value == "📋 Estimador de Proyectos"
-        # quick estimate + grounded estimate + agent
-        assert len(at.text_area) == 3
+        # quick estimate + grounded estimate + agent + graph
+        assert len(at.text_area) == 4
         # type, detail, format, prompt version + search mode (grounded)
-        # + sample, model and effort (agent)
-        assert len(at.selectbox) == 8
+        # + sample, model and effort (agent) + sample (graph)
+        assert len(at.selectbox) == 9
         assert len(at.sidebar) > 0
         assert at.session_state["session_id"] == FAKE_SESSION_ID
 
@@ -279,6 +279,7 @@ def test_grounded_tab_is_present_alongside_the_other_tabs():
         "💬 Conversación",
         "🔎 Estimación con fuentes",
         "🤖 Agente de estimación",
+        "🕸️ Grafo de estimación",
     ]
 
 
@@ -609,3 +610,213 @@ def test_agent_result_stays_visible_after_the_page_reruns():
 
     assert len(backend.requests) == 1
     assert {m.label: m.value for m in at.metric}["Total estimado (h)"] == "195.5"
+
+
+# --- Estimation graph tab ---------------------------------------------------
+
+GRAPH_BUTTON = "Ejecutar el grafo"
+LOOKUP_BUTTON = "Consultar estado guardado"
+GRAPH_TRANSCRIPT = "Reunión de descubrimiento con un cliente que necesita una API de pedidos y una integración con SAP."
+GRAPH_ID = "3f2c1a9e-0000-4000-8000-000000000001"
+
+
+def _graph_body(*, status="needs_review") -> dict:
+    issues = (
+        [{"component": "SAP integration", "code": "no_reference", "message": "No comparable budget was found."}]
+        if status == "needs_review"
+        else []
+    )
+    return {
+        "estimation_id": GRAPH_ID,
+        "status": status,
+        "estimate": {
+            "components": [
+                {
+                    "name": "Order management API",
+                    "category": "backend",
+                    "hours": 172.5,
+                    "reference_budget_ids": ["BUD-2024-007"],
+                    "reference_hours": [150.0],
+                    "rationale": "Covers batching of orders into delivery runs.",
+                    "has_references": True,
+                },
+                {
+                    "name": "SAP integration",
+                    "category": "integration",
+                    "hours": 0.0 if issues else 90.0,
+                    "reference_budget_ids": [] if issues else ["BUD-2024-009"],
+                    "reference_hours": [] if issues else [78.0],
+                    "rationale": "No comparable reference.",
+                    "has_references": not issues,
+                },
+            ],
+            "total_hours": 172.5 if issues else 262.5,
+            "unbudgeted_components": ["SAP integration"] if issues else [],
+            "assumptions": ["Cloud hosting is assumed."],
+        },
+        "validation": {"valid": not issues, "issues": issues, "summary": "s"},
+        "requirements": ["Order API", "SAP integration"],
+        "components": [],
+        "errors": ["Search failed for 'X': ConnectionError."] if issues else [],
+    }
+
+
+def _graph_state_body() -> dict:
+    return {
+        "estimation_id": GRAPH_ID,
+        "next_nodes": [],
+        "values": {"status": "needs_review", "budget_matches": [{}, {}, {}], "errors": ["e"]},
+    }
+
+
+class _GraphBackend(_GroundedBackend):
+    def __init__(self, response, state_response=None):
+        super().__init__(response)
+        self.state_response = state_response
+        self.lookups: list[str] = []
+
+    def _handler(self, request: httpx.Request) -> httpx.Response:
+        import json
+
+        path = request.url.path
+        if path == "/estimate/graph":
+            self.requests.append(json.loads(request.content))
+            if isinstance(self.response, Exception):
+                raise self.response
+            return self.response
+        if path.startswith("/estimate/graph/"):
+            self.lookups.append(path.rsplit("/", 1)[1])
+            return self.state_response
+        return _fake_handler(request)
+
+
+def _graph_ok(**kwargs) -> _GraphBackend:
+    return _GraphBackend(
+        httpx.Response(200, json=_graph_body(**kwargs)), httpx.Response(200, json=_graph_state_body())
+    )
+
+
+def _run_graph(backend: _GraphBackend, *, transcript=GRAPH_TRANSCRIPT):
+    with patch("httpx.Client", side_effect=backend.factory):
+        at = AppTest.from_file(APP_PATH).run()
+        at.text_area(key="graph_transcript").set_value(transcript)
+        _find_button(at, GRAPH_BUTTON).click().run()
+        return at
+
+
+def test_graph_tab_shows_status_totals_and_one_row_per_component():
+    at = _run_graph(_graph_ok())
+
+    assert not at.exception
+    assert any("Requiere revisión" in w.value and "1 problema" in w.value for w in at.warning)
+    metrics = {m.label: m.value for m in at.metric}
+    assert metrics["Total estimado (h)"] == "172.5"
+    assert metrics["Requisitos"] == "2" and metrics["Componentes"] == "2"
+    assert metrics["Componentes sin referencia"] == "1"
+    rows = at.dataframe[-1].value
+    assert list(rows["Componente"]) == ["Order management API", "SAP integration"]
+    assert list(rows["Categoría"]) == ["backend", "integration"]
+    assert list(rows["Estado"]) == ["✅ Con referencia", "➖ Sin referencia"]
+
+
+def test_graph_tab_lists_validation_issues_warnings_and_assumptions():
+    at = _run_graph(_graph_ok())
+
+    texts = "\n".join(m.value for m in at.markdown)
+    assert "`no_reference` · SAP integration: No comparable budget was found." in texts
+    assert "Search failed for 'X': ConnectionError." in texts
+    assert "Cloud hosting is assumed." in texts
+    assert any("es un mínimo" in i.value for i in at.info)
+
+
+def test_graph_tab_shows_a_validated_run_as_success():
+    at = _run_graph(_graph_ok(status="validated"))
+
+    assert any("Estimación validada" in s.value for s in at.success)
+    assert not any("Requiere revisión" in w.value for w in at.warning)
+
+
+def test_graph_request_carries_only_the_transcript():
+    backend = _graph_ok()
+    _run_graph(backend)
+
+    assert backend.requests == [{"transcript": GRAPH_TRANSCRIPT}]
+
+
+def test_graph_short_transcript_is_rejected_without_calling_the_backend():
+    backend = _graph_ok()
+    at = _run_graph(backend, transcript="Muy corta")
+
+    assert backend.requests == []
+    assert any("al menos" in e.value for e in at.error)
+
+
+def test_graph_backend_errors_are_shown_with_their_detail():
+    backend = _GraphBackend(httpx.Response(502, json={"detail": "The graph could not produce an estimate."}))
+    at = _run_graph(backend)
+
+    assert any("502" in e.value and "could not produce an estimate" in e.value for e in at.error)
+
+
+def test_graph_connection_failures_are_shown_as_a_readable_error():
+    at = _run_graph(_GraphBackend(httpx.ConnectError("connection refused")))
+
+    assert any("No se pudo conectar con el servicio" in e.value for e in at.error)
+
+
+def test_graph_sample_selector_loads_the_example_transcript_into_the_text_box():
+    with patch("httpx.Client", side_effect=_mock_httpx_client):
+        at = AppTest.from_file(APP_PATH).run()
+        at.selectbox(key="graph_sample").select("Ejemplo complejo: plataforma logística").run()
+
+    assert not at.exception
+    assert "RUTA" in at.text_area(key="graph_transcript").value
+
+
+def test_graph_lookup_is_prefilled_with_the_id_of_the_run_and_reads_the_saved_state():
+    backend = _graph_ok()
+    with patch("httpx.Client", side_effect=backend.factory):
+        at = AppTest.from_file(APP_PATH).run()
+        at.text_area(key="graph_transcript").set_value(GRAPH_TRANSCRIPT)
+        _find_button(at, GRAPH_BUTTON).click().run()
+        assert at.text_input(key="graph_lookup_id").value == GRAPH_ID
+        _find_button(at, LOOKUP_BUTTON).click().run()
+
+    assert backend.lookups == [GRAPH_ID]
+    metrics = {m.label: m.value for m in at.metric}
+    assert metrics["Referencias acumuladas"] == "3"
+    assert metrics["Nodos pendientes"] == "0"
+
+
+def test_graph_lookup_of_an_unknown_id_is_a_readable_error():
+    backend = _GraphBackend(
+        httpx.Response(200, json=_graph_body()), httpx.Response(404, json={"detail": "No execution found for that id."})
+    )
+    with patch("httpx.Client", side_effect=backend.factory):
+        at = AppTest.from_file(APP_PATH).run()
+        at.text_input(key="graph_lookup_id").set_value("nope")
+        _find_button(at, LOOKUP_BUTTON).click().run()
+
+    assert any("404" in e.value and "No execution found" in e.value for e in at.error)
+
+
+def test_graph_lookup_without_an_id_asks_for_one_and_does_not_call_the_backend():
+    backend = _graph_ok()
+    with patch("httpx.Client", side_effect=backend.factory):
+        at = AppTest.from_file(APP_PATH).run()
+        _find_button(at, LOOKUP_BUTTON).click().run()
+
+    assert backend.lookups == []
+    assert any("Indica el identificador" in e.value for e in at.error)
+
+
+def test_graph_result_stays_visible_after_the_page_reruns():
+    backend = _graph_ok()
+    with patch("httpx.Client", side_effect=backend.factory):
+        at = AppTest.from_file(APP_PATH).run()
+        at.text_area(key="graph_transcript").set_value(GRAPH_TRANSCRIPT)
+        _find_button(at, GRAPH_BUTTON).click().run()
+        at.run()
+
+    assert {m.label: m.value for m in at.metric}["Total estimado (h)"] == "172.5"
+    assert len(backend.requests) == 1
