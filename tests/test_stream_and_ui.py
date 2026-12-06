@@ -84,11 +84,11 @@ def test_streamlit_initial_render():
 
         assert not at.exception
         assert at.title[0].value == "📋 Estimador de Proyectos"
-        # quick estimate + grounded estimate + agent + graph
-        assert len(at.text_area) == 4
+        # quick estimate + grounded estimate + agent + graph + agents
+        assert len(at.text_area) == 5
         # type, detail, format, prompt version + search mode (grounded)
-        # + sample, model and effort (agent) + sample (graph)
-        assert len(at.selectbox) == 9
+        # + sample, model and effort (agent) + sample (graph) + sample (agents)
+        assert len(at.selectbox) == 10
         assert len(at.sidebar) > 0
         assert at.session_state["session_id"] == FAKE_SESSION_ID
 
@@ -280,6 +280,7 @@ def test_grounded_tab_is_present_alongside_the_other_tabs():
         "🔎 Estimación con fuentes",
         "🤖 Agente de estimación",
         "🕸️ Grafo de estimación",
+        "👥 Agentes y revisión humana",
     ]
 
 
@@ -816,6 +817,285 @@ def test_graph_result_stays_visible_after_the_page_reruns():
         at = AppTest.from_file(APP_PATH).run()
         at.text_area(key="graph_transcript").set_value(GRAPH_TRANSCRIPT)
         _find_button(at, GRAPH_BUTTON).click().run()
+        at.run()
+
+    assert {m.label: m.value for m in at.metric}["Total estimado (h)"] == "172.5"
+    assert len(backend.requests) == 1
+
+
+# --- Agents tab: supervisor, specialists and human review ---
+AGENTS_BUTTON = "Ejecutar los agentes"
+AGENTS_LOAD_BUTTON = "Cargar ejecución"
+AGENTS_RESUME_BUTTON = "Enviar decisión y reanudar"
+AGENTS_ID = "7d1e5b20-0000-4000-8000-000000000002"
+AGENTS_TRANSCRIPT = "Reunión de descubrimiento: una plataforma de reparto con integración SAP y panel de control."
+
+
+def _agents_body(*, paused: bool, decision: dict | None = None, violations: bool = False) -> dict:
+    components = [
+        {
+            "name": "Core API",
+            "category": "backend",
+            "hours": 172.5,
+            "reference_budget_ids": ["BUD-1", "BUD-2"],
+            "reference_hours": [100.0, 200.0],
+            "rationale": "fits",
+            "has_references": True,
+        },
+        {
+            "name": "SAP sync",
+            "category": "integration",
+            "hours": 120.0 if decision and decision["decision"] == "adjust" else 0.0,
+            "reference_budget_ids": [],
+            "reference_hours": [],
+            "rationale": "none comparable",
+            "has_references": False,
+            **({"adjusted_by_human": True} if decision and decision["decision"] == "adjust" else {}),
+        },
+    ]
+    estimate = {
+        "components": components,
+        "total_hours": 292.5 if decision and decision["decision"] == "adjust" else 172.5,
+        "unbudgeted_components": ["SAP sync"],
+        "assumptions": [],
+    }
+    reasons = ["confidence 0.40 is below the 0.60 threshold", "1 component(s) have no precedent: SAP sync"]
+    status = "awaiting_human_review" if paused else ("rejected" if decision and decision["decision"] == "reject" else "validated")
+    row = lambda step, agent, reason, source="llm": {"step": step, "next_agent": agent, "reason": reason, "source": source}  # noqa: E731
+    return {
+        "estimation_id": AGENTS_ID,
+        "state": "paused" if paused else "completed",
+        "status": status,
+        "pending_review": (
+            {"reasons": reasons, "confidence": 0.4, "threshold": 0.6, "estimate": estimate, "validation": None}
+            if paused
+            else None
+        ),
+        "estimate": estimate,
+        "confidence": 0.4,
+        "validation": {"valid": False, "issues": [], "summary": "s"},
+        "requirements": ["Order API"],
+        "components": [],
+        "human_decision": decision,
+        "routing_history": [
+            row(0, "requirements_extractor", "nothing extracted yet"),
+            row(1, "budget_searcher", "components exist", "fallback"),
+            row(2, "finish", "validated"),
+        ],
+        "agent_contributions": [
+            {
+                "step": 0,
+                "agent": "requirements_extractor",
+                "action": "classify_components",
+                "tool": None,
+                "outcome": "ok",
+                "summary": "2 components",
+                "args_digest": None,
+                "duration_ms": 12,
+            }
+        ],
+        "privilege_violations": (
+            [{"step": 1, "agent": "estimate_generator", "action": "tool:search_budgets", "outcome": "denied"}]
+            if violations
+            else []
+        ),
+        "errors": [],
+    }
+
+
+class _AgentsBackend(_GroundedBackend):
+    def __init__(self, start, resume=None, read=None):
+        super().__init__(start)
+        self.resume_response, self.read_response = resume, read
+        self.resumes: list[dict] = []
+        self.reads: list[str] = []
+
+    def _handler(self, request: httpx.Request) -> httpx.Response:
+        import json
+
+        path = request.url.path
+        if path == "/estimate/agents":
+            self.requests.append(json.loads(request.content))
+            if isinstance(self.response, Exception):
+                raise self.response
+            return self.response
+        if path.startswith("/estimate/agents/") and path.endswith("/resume"):
+            self.resumes.append(json.loads(request.content))
+            return self.resume_response
+        if path.startswith("/estimate/agents/"):
+            self.reads.append(path.rsplit("/", 1)[1])
+            return self.read_response
+        return _fake_handler(request)
+
+
+def _paused_backend(**kwargs) -> _AgentsBackend:
+    resumed = _agents_body(paused=False, decision={"decision": "approve", "component_hours": {}, "note": ""})
+    return _AgentsBackend(
+        httpx.Response(200, json=_agents_body(paused=True, **kwargs)),
+        resume=httpx.Response(200, json=resumed),
+        read=httpx.Response(200, json=_agents_body(paused=True)),
+    )
+
+
+def _run_agents(backend: _AgentsBackend, *, transcript=AGENTS_TRANSCRIPT):
+    with patch("httpx.Client", side_effect=backend.factory):
+        at = AppTest.from_file(APP_PATH).run()
+        at.text_area(key="agents_transcript").set_value(transcript)
+        _find_button(at, AGENTS_BUTTON).click().run()
+        return at
+
+
+def test_agents_tab_shows_the_pause_its_reasons_and_the_review_form():
+    at = _run_agents(_paused_backend())
+
+    assert not at.exception
+    assert any("requiere revisión humana" in w.value for w in at.warning)
+    assert any("confidence 0.40 is below" in m.value for m in at.markdown)
+    metrics = {m.label: m.value for m in at.metric}
+    assert metrics["Total estimado (h)"] == "172.5" and metrics["Confianza"] == "0.40"
+    assert metrics["Sin referencia"] == "1"
+    assert at.radio(key=f"agents_action_{AGENTS_ID}").value == "Aprobar"
+    assert at.number_input(key=f"agents_hours_{AGENTS_ID}_1").value == 0.0
+
+
+def test_agents_tab_lists_the_supervisors_decisions_and_who_made_them():
+    at = _run_agents(_paused_backend())
+
+    routing = next(df.value for df in at.dataframe if "Siguiente" in df.value.columns)
+    assert list(routing["Siguiente"]) == ["requirements_extractor", "budget_searcher", "finish"]
+    assert list(routing["Decidió"]) == ["llm", "fallback", "llm"]
+
+
+def test_agents_tab_flags_calls_outside_the_declared_privilege():
+    at = _run_agents(_paused_backend(violations=True))
+
+    assert any("fuera del privilegio" in e.value for e in at.error)
+
+
+def test_a_finished_run_has_no_review_form():
+    done = _AgentsBackend(httpx.Response(200, json=_agents_body(paused=False, decision={"decision": "approve"})))
+    at = _run_agents(done)
+
+    assert any("Estimación validada" in s.value for s in at.success)
+    assert len(at.radio) == 0
+
+
+def test_approving_resumes_the_run_and_shows_the_final_estimate():
+    backend = _paused_backend()
+    with patch("httpx.Client", side_effect=backend.factory):
+        at = AppTest.from_file(APP_PATH).run()
+        at.text_area(key="agents_transcript").set_value(AGENTS_TRANSCRIPT)
+        _find_button(at, AGENTS_BUTTON).click().run()
+        at.text_input(key=f"agents_note_{AGENTS_ID}").set_value("looks fine")
+        _find_button(at, AGENTS_RESUME_BUTTON).click().run()
+
+    assert backend.resumes == [{"decision": "approve", "component_hours": {}, "note": "looks fine"}]
+    assert any("Estimación validada" in s.value for s in at.success)
+    assert len(at.radio) == 0
+
+
+def test_adjusting_sends_only_the_hours_the_reviewer_changed():
+    backend = _paused_backend()
+    with patch("httpx.Client", side_effect=backend.factory):
+        at = AppTest.from_file(APP_PATH).run()
+        at.text_area(key="agents_transcript").set_value(AGENTS_TRANSCRIPT)
+        _find_button(at, AGENTS_BUTTON).click().run()
+        at.radio(key=f"agents_action_{AGENTS_ID}").set_value("Ajustar horas")
+        at.number_input(key=f"agents_hours_{AGENTS_ID}_1").set_value(120.0)
+        _find_button(at, AGENTS_RESUME_BUTTON).click().run()
+
+    assert backend.resumes[0]["decision"] == "adjust"
+    assert backend.resumes[0]["component_hours"] == {"SAP sync": 120.0}
+
+
+def test_rejecting_sends_the_decision_without_adjustments():
+    backend = _paused_backend()
+    with patch("httpx.Client", side_effect=backend.factory):
+        at = AppTest.from_file(APP_PATH).run()
+        at.text_area(key="agents_transcript").set_value(AGENTS_TRANSCRIPT)
+        _find_button(at, AGENTS_BUTTON).click().run()
+        at.radio(key=f"agents_action_{AGENTS_ID}").set_value("Rechazar")
+        at.number_input(key=f"agents_hours_{AGENTS_ID}_1").set_value(999.0)
+        _find_button(at, AGENTS_RESUME_BUTTON).click().run()
+
+    assert backend.resumes[0] == {"decision": "reject", "component_hours": {}, "note": ""}
+
+
+def test_a_failed_resume_is_shown_and_the_review_stays_available():
+    backend = _paused_backend()
+    backend.resume_response = httpx.Response(409, json={"detail": "That execution is not waiting for a review."})
+    with patch("httpx.Client", side_effect=backend.factory):
+        at = AppTest.from_file(APP_PATH).run()
+        at.text_area(key="agents_transcript").set_value(AGENTS_TRANSCRIPT)
+        _find_button(at, AGENTS_BUTTON).click().run()
+        _find_button(at, AGENTS_RESUME_BUTTON).click().run()
+
+    assert any("409" in e.value and "not waiting" in e.value for e in at.error)
+    assert at.radio(key=f"agents_action_{AGENTS_ID}").value == "Aprobar"
+
+
+def test_agents_request_carries_only_the_transcript():
+    backend = _paused_backend()
+    _run_agents(backend)
+
+    assert backend.requests == [{"transcript": AGENTS_TRANSCRIPT}]
+
+
+def test_agents_short_transcript_is_rejected_without_calling_the_backend():
+    backend = _paused_backend()
+    at = _run_agents(backend, transcript="corta")
+
+    assert backend.requests == []
+    assert any("al menos" in e.value for e in at.error)
+
+
+def test_agents_backend_errors_and_connection_failures_are_readable():
+    at = _run_agents(_AgentsBackend(httpx.Response(502, json={"detail": "The agents could not produce an estimate."})))
+    assert any("502" in e.value and "could not produce" in e.value for e in at.error)
+
+    at = _run_agents(_AgentsBackend(httpx.ConnectError("connection refused")))
+    assert any("No se pudo conectar con el servicio" in e.value for e in at.error)
+
+
+def test_agents_sample_selector_loads_the_edge_case_transcript():
+    with patch("httpx.Client", side_effect=_mock_httpx_client):
+        at = AppTest.from_file(APP_PATH).run()
+        at.selectbox(key="agents_sample").select("Caso límite sin precedente (se espera una pausa)").run()
+
+    assert not at.exception
+    assert "ORBITA" in at.text_area(key="agents_transcript").value
+
+
+def test_a_paused_run_can_be_recovered_by_its_id_and_reviewed():
+    backend = _paused_backend()
+    with patch("httpx.Client", side_effect=backend.factory):
+        at = AppTest.from_file(APP_PATH).run()
+        at.text_input(key="agents_lookup_id").set_value(AGENTS_ID)
+        _find_button(at, AGENTS_LOAD_BUTTON).click().run()
+
+    assert backend.reads == [AGENTS_ID]
+    assert at.radio(key=f"agents_action_{AGENTS_ID}").value == "Aprobar"
+
+
+def test_agents_lookup_without_an_id_asks_for_one_and_an_unknown_id_is_readable():
+    backend = _paused_backend()
+    backend.read_response = httpx.Response(404, json={"detail": "No execution found for that id."})
+    with patch("httpx.Client", side_effect=backend.factory):
+        at = AppTest.from_file(APP_PATH).run()
+        _find_button(at, AGENTS_LOAD_BUTTON).click().run()
+        assert backend.reads == [] and any("Indica el identificador" in e.value for e in at.error)
+        at.text_input(key="agents_lookup_id").set_value("nope")
+        _find_button(at, AGENTS_LOAD_BUTTON).click().run()
+
+    assert any("404" in e.value and "No execution found" in e.value for e in at.error)
+
+
+def test_agents_result_stays_visible_after_the_page_reruns():
+    backend = _paused_backend()
+    with patch("httpx.Client", side_effect=backend.factory):
+        at = AppTest.from_file(APP_PATH).run()
+        at.text_area(key="agents_transcript").set_value(AGENTS_TRANSCRIPT)
+        _find_button(at, AGENTS_BUTTON).click().run()
         at.run()
 
     assert {m.label: m.value for m in at.metric}["Total estimado (h)"] == "172.5"

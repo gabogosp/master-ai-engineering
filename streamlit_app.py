@@ -6,6 +6,7 @@ import streamlit as st
 
 from app.config import settings
 from app.graph.diagram import graph_diagram
+from app.multiagent.diagram import agents_diagram
 from app.prompts.loader import render_estimation_prompt
 from app.schemas import DetailLevel, EstimationRequest, OutputFormat, ProjectType
 
@@ -497,6 +498,144 @@ def render_graph_state(state: dict) -> None:
         st.json(values, expanded=False)
 
 
+AGENTS_STATUS_LABELS = {
+    "awaiting_human_review": "⏸️ En pausa: requiere revisión humana",
+    "validated": "✅ Estimación validada",
+    "needs_review": "⚠️ Requiere revisión",
+    "rejected": "⛔ Estimación rechazada",
+}
+AGENTS_DECISIONS = {"Aprobar": "approve", "Ajustar horas": "adjust", "Rechazar": "reject"}
+AGENTS_SAMPLES_DIR = Path(__file__).parent / "evals"
+AGENTS_SAMPLES = {
+    "— Escribir o pegar una transcripción —": None,
+    "Caso límite sin precedente (se espera una pausa)": "multiagent/transcripts/orbita_edge_case.txt",
+    "Ejemplo simple (1 componente)": "agent/transcripts/simple.txt",
+    "Ejemplo complejo: reparto y SAP": "agent/transcripts/complex.txt",
+}
+
+
+def load_agents_sample() -> None:
+    """Callback of the sample selector: copies the chosen transcript into the
+    text box. If the file is unavailable, the text is left as it is."""
+    filename = AGENTS_SAMPLES.get(st.session_state.get("agents_sample"))
+    if filename is None:
+        return
+    try:
+        st.session_state.agents_transcript = (AGENTS_SAMPLES_DIR / filename).read_text(encoding="utf-8")
+    except OSError:
+        pass
+
+
+def call_agents_estimate(payload: dict) -> dict:
+    """POST /estimate/agents: runs until the estimate is done or a person must review it."""
+    return _backend_request("POST", "/estimate/agents", json=payload)
+
+
+def call_agents_resume(estimation_id: str, decision: dict) -> dict:
+    """POST /estimate/agents/{id}/resume: continues a paused run from its checkpoint."""
+    return _backend_request("POST", f"/estimate/agents/{estimation_id}/resume", json=decision)
+
+
+def fetch_agents_run(estimation_id: str) -> dict:
+    """GET /estimate/agents/{id}: current state of a run, including a pending review."""
+    return _backend_request("GET", f"/estimate/agents/{estimation_id.strip()}")
+
+
+def render_agents_result(body: dict) -> None:
+    """Shows the outcome of the agents: status, the pending review if any, the
+    estimate per component, the supervisor's routing and the audit trail."""
+    status = body["status"]
+    estimate = body["estimate"] or {"components": [], "total_hours": 0, "unbudgeted_components": [], "assumptions": []}
+    label = AGENTS_STATUS_LABELS.get(status, status)
+    if status == "awaiting_human_review":
+        st.warning(label)
+        review = body["pending_review"]
+        st.markdown("**Motivos de la pausa**")
+        for reason in review["reasons"]:
+            st.markdown(f"- {reason}")
+    elif status == "validated":
+        st.success(label)
+    elif status == "rejected":
+        st.error(label)
+    else:
+        st.warning(label)
+
+    cols = st.columns(4)
+    cols[0].metric("Total estimado (h)", f"{estimate['total_hours']:g}")
+    confidence = body["confidence"]
+    cols[1].metric("Confianza", "—" if confidence is None else f"{confidence:.2f}")
+    cols[2].metric("Componentes", len(estimate["components"]))
+    cols[3].metric("Sin referencia", len(estimate["unbudgeted_components"]))
+    st.caption(f"Identificador de la ejecución: `{body['estimation_id']}`")
+
+    st.markdown("**Recorrido**")
+    st.graphviz_chart(agents_diagram(status), width="stretch")
+
+    if estimate["components"]:
+        st.dataframe(
+            [
+                {
+                    "Componente": component["name"],
+                    "Categoría": component["category"],
+                    "Horas": component["hours"],
+                    "Referencias": ", ".join(component["reference_budget_ids"]) or "—",
+                    "Estado": (
+                        "✏️ Ajustado por el revisor"
+                        if component.get("adjusted_by_human")
+                        else "✅ Con referencia" if component["has_references"] else "➖ Sin referencia"
+                    ),
+                }
+                for component in estimate["components"]
+            ],
+            hide_index=True,
+            width="stretch",
+        )
+    decision = body["human_decision"]
+    if decision:
+        st.info(f"Decisión del revisor: **{decision['decision']}**" + (f" · {decision['note']}" if decision.get("note") else ""))
+    for error in body["errors"]:
+        st.markdown(f"- ⚠️ {error}")
+
+    st.markdown("**Decisiones del supervisor**")
+    st.dataframe(
+        [
+            {"Paso": row["step"], "Siguiente": row["next_agent"], "Decidió": row["source"], "Motivo": row["reason"]}
+            for row in body["routing_history"]
+        ],
+        hide_index=True,
+        width="stretch",
+    )
+    if body["privilege_violations"]:
+        st.error(f"{len(body['privilege_violations'])} llamada(s) a tools fuera del privilegio declarado.")
+    with st.expander(f"Auditoría de acciones ({len(body['agent_contributions'])})"):
+        st.dataframe(
+            [
+                {
+                    "Paso": row["step"],
+                    "Agente": row["agent"],
+                    "Acción": row["action"],
+                    "Resultado": row["outcome"],
+                    "Resumen": row["summary"],
+                    "ms": row["duration_ms"],
+                }
+                for row in body["agent_contributions"]
+            ],
+            hide_index=True,
+            width="stretch",
+        )
+
+
+def build_review_decision(action: str, original: list[dict], hours: dict[str, float], note: str) -> dict:
+    """The payload of the resume call. Only the components whose hours the
+    reviewer actually changed are sent as adjustments."""
+    decision = AGENTS_DECISIONS[action]
+    changed = {}
+    if decision == "adjust":
+        current = {component["name"]: component["hours"] for component in original}
+        changed = {name: value for name, value in hours.items() if value != current.get(name)}
+    return {"decision": decision, "component_hours": changed, "note": note.strip()}
+
+
 # --- Barra lateral: observabilidad de la última llamada (estimación rápida) ---
 with st.sidebar:
     st.header("🧠 Observabilidad")
@@ -513,13 +652,14 @@ render_prompt_preview(
 render_metrics(metrics_placeholder, st.session_state.get("last_metrics"))
 
 
-tab_quick, tab_conversation, tab_grounded, tab_agent, tab_graph = st.tabs(
+tab_quick, tab_conversation, tab_grounded, tab_agent, tab_graph, tab_agents = st.tabs(
     [
         "⚡ Estimación rápida",
         "💬 Conversación",
         "🔎 Estimación con fuentes",
         "🤖 Agente de estimación",
         "🕸️ Grafo de estimación",
+        "👥 Agentes y revisión humana",
     ]
 )
 
@@ -891,3 +1031,96 @@ with tab_graph:
         st.error(state_outcome["error"])
     elif state_outcome:
         render_graph_state(state_outcome["state"])
+
+
+# --- Tab 6: supervisor and specialist agents, with human review ---
+with tab_agents:
+    st.caption(
+        "Un supervisor reparte el trabajo entre cuatro agentes especializados, cada uno con acceso "
+        "solo a sus herramientas. Si la estimación no es fiable (confianza baja, componentes sin "
+        "referencia o fuera de rango), la ejecución se pausa y espera la decisión de una persona; "
+        "al enviarla, continúa desde el punto guardado en Postgres."
+    )
+    st.markdown("**Los agentes**")
+    st.graphviz_chart(agents_diagram(None), width="stretch")
+    st.selectbox(
+        "Cargar un ejemplo",
+        list(AGENTS_SAMPLES),
+        key="agents_sample",
+        on_change=load_agents_sample,
+    )
+    with st.form("agents_form"):
+        agents_transcript = st.text_area("Transcripción de la reunión", height=260, key="agents_transcript")
+        agents_submitted = st.form_submit_button("Ejecutar los agentes")
+
+    if agents_submitted:
+        if len(agents_transcript) < MIN_AGENT_TRANSCRIPT_CHARS:
+            st.session_state.agents_outcome = {
+                "error": f"La transcripción debe tener al menos {MIN_AGENT_TRANSCRIPT_CHARS} caracteres."
+            }
+        else:
+            try:
+                with st.spinner("Los agentes están trabajando (puede tardar un minuto o más)..."):
+                    body = call_agents_estimate({"transcript": agents_transcript})
+                st.session_state.agents_outcome = {"body": body}
+                st.session_state.agents_lookup_id = body["estimation_id"]
+            except RuntimeError as exc:
+                st.session_state.agents_outcome = {"error": str(exc)}
+
+    # Kept in session_state so the result stays visible if another tab reruns the page.
+    agents_outcome = st.session_state.get("agents_outcome")
+    if agents_outcome and "error" in agents_outcome:
+        st.error(agents_outcome["error"])
+    elif agents_outcome:
+        agents_body = agents_outcome["body"]
+        st.subheader("Resultado")
+        render_agents_result(agents_body)
+
+        if agents_body["status"] == "awaiting_human_review":
+            st.subheader("Revisión humana")
+            st.caption(
+                "Aprueba la estimación tal como está, corrige las horas de los componentes o recházala. "
+                "Solo se envían como ajuste las horas que cambies."
+            )
+            run_id = agents_body["estimation_id"]
+            original = agents_body["pending_review"]["estimate"]["components"]
+            with st.form("agents_review_form"):
+                review_action = st.radio("Decisión", list(AGENTS_DECISIONS), horizontal=True, key=f"agents_action_{run_id}")
+                review_hours = {
+                    component["name"]: st.number_input(
+                        f"{component['name']} (h)",
+                        min_value=0.0,
+                        value=float(component["hours"]),
+                        step=10.0,
+                        key=f"agents_hours_{run_id}_{index}",
+                    )
+                    for index, component in enumerate(original)
+                }
+                review_note = st.text_input("Nota del revisor", key=f"agents_note_{run_id}")
+                review_submitted = st.form_submit_button("Enviar decisión y reanudar")
+            if review_submitted:
+                try:
+                    with st.spinner("Reanudando desde el punto guardado..."):
+                        resumed = call_agents_resume(
+                            run_id, build_review_decision(review_action, original, review_hours, review_note)
+                        )
+                    st.session_state.agents_outcome = {"body": resumed}
+                    st.rerun()
+                except RuntimeError as exc:
+                    st.error(str(exc))
+
+    st.divider()
+    st.subheader("Recuperar una ejecución")
+    st.caption("Carga una ejecución por su identificador, por ejemplo una que quedó en pausa.")
+    with st.form("agents_lookup_form"):
+        agents_lookup_id = st.text_input("Identificador de la ejecución", key="agents_lookup_id")
+        agents_lookup_submitted = st.form_submit_button("Cargar ejecución")
+    if agents_lookup_submitted:
+        if not agents_lookup_id.strip():
+            st.session_state.agents_outcome = {"error": "Indica el identificador de una ejecución."}
+        else:
+            try:
+                st.session_state.agents_outcome = {"body": fetch_agents_run(agents_lookup_id)}
+            except RuntimeError as exc:
+                st.session_state.agents_outcome = {"error": str(exc)}
+        st.rerun()

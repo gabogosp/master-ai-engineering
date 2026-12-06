@@ -111,6 +111,22 @@ async def classify_components(state: EstimationState, deps: GraphDependencies) -
         return {"components": components}
 
 
+def matches_from_items(component_name: str, items: list[dict[str, Any]], limit: int) -> list[BudgetMatch]:
+    """Turn the items returned by the search into ranked references, dropping
+    those that carry no hours."""
+    usable = [item for item in items if item.get("estimated_hours") is not None][:limit]
+    return [
+        {
+            "component": component_name,
+            "reference_budget_id": str(item["budget_id"]),
+            "hours": float(item["estimated_hours"]),
+            "rank": rank,
+            "summary": f"{item['component'] or 'component'}: {(item['content_preview'] or '')[:PREVIEW_CHARS]}",
+        }
+        for rank, item in enumerate(usable, start=1)
+    ]
+
+
 # --- 3. search_budgets -----------------------------------------------------------
 async def search_budgets_node(state: EstimationState, deps: GraphDependencies) -> dict[str, Any]:
     """Retrieve reference budgets for every component, one after the other."""
@@ -132,20 +148,9 @@ async def search_budgets_node(state: EstimationState, deps: GraphDependencies) -
                     errors.append(f"Search failed for '{component['name']}': {type(exc).__name__}.")
                     component_span.set_attribute("matches_count", 0)
                     continue
-                usable = [item for item in result["items"] if item.get("estimated_hours") is not None]
-                usable = usable[: deps.matches_per_component]
-                for rank, item in enumerate(usable, start=1):
-                    preview = (item["content_preview"] or "")[:PREVIEW_CHARS]
-                    matches.append(
-                        {
-                            "component": component["name"],
-                            "reference_budget_id": str(item["budget_id"]),
-                            "hours": float(item["estimated_hours"]),
-                            "rank": rank,
-                            "summary": f"{item['component'] or 'component'}: {preview}",
-                        }
-                    )
-                component_span.set_attribute("matches_count", len(usable))
+                found = matches_from_items(component["name"], result["items"], deps.matches_per_component)
+                matches.extend(found)
+                component_span.set_attribute("matches_count", len(found))
         span.set_attribute("matches_count", len(matches))
         return {"budget_matches": matches, "errors": errors}
 
@@ -171,109 +176,133 @@ def _candidates_text(components: list[Component], matches: list[BudgetMatch]) ->
     return "\n\n".join(blocks)
 
 
+SelectedReferences = dict[str, tuple[list[BudgetMatch], str]]
+
+
+async def select_references(state: EstimationState, deps: GraphDependencies) -> tuple[SelectedReferences, list[str], list[str]]:
+    """Ask the model which candidates are comparable for each component.
+
+    Returns the chosen references per component (with the model's rationale),
+    the assumptions it stated and the non-fatal problems found in its answer."""
+    components = state.get("components", [])
+    matches = state.get("budget_matches", [])
+    errors: list[str] = []
+    selected_by_component: SelectedReferences = {}
+    assumptions: list[str] = []
+
+    if components and matches:
+        parsed = await _parse(
+            deps,
+            instructions=render_graph_prompt("select_references", matches_per_component=deps.matches_per_component),
+            user_input=_candidates_text(components, matches),
+            output_type=SelectionOutput,
+        )
+        assumptions = [a.strip() for a in parsed.assumptions if a.strip()]
+        canonical = {_normalize(c["name"]): c["name"] for c in components}
+        for selection in parsed.selections:
+            name = canonical.get(_normalize(selection.component))
+            candidates = {m["rank"]: m for m in matches if m["component"] == name}
+            if name is None:
+                errors.append(f"The selection named an unknown component: '{selection.component}'.")
+                continue
+            chosen: list[BudgetMatch] = []
+            for position in dict.fromkeys(selection.selected_positions):
+                if position in candidates:
+                    chosen.append(candidates[position])
+                else:
+                    errors.append(f"Position {position} does not exist for '{selection.component}'.")
+            selected_by_component[name] = (chosen, selection.rationale.strip())
+    return selected_by_component, assumptions, errors
+
+
+def calculation_args(components: list[Component], selected_by_component: SelectedReferences) -> CalculateEstimateArgs:
+    return CalculateEstimateArgs(
+        components=[
+            ComponentReferences(
+                name=c["name"],
+                reference_amounts=[m["hours"] for m in selected_by_component.get(c["name"], ([], ""))[0]],
+            )
+            for c in components
+        ]
+    )
+
+
+def assemble_estimate(
+    components: list[Component],
+    selected_by_component: SelectedReferences,
+    calculation: dict[str, Any],
+    assumptions: list[str],
+) -> dict[str, Any]:
+    """Join the selected references with the deterministic calculation."""
+    by_name = {row["name"]: row for row in calculation["components"]}
+    priced: list[dict[str, Any]] = []
+    for component in components:
+        chosen, rationale = selected_by_component.get(component["name"], ([], ""))
+        row = by_name[component["name"]]
+        priced.append(
+            {
+                "name": component["name"],
+                "category": component["category"],
+                "hours": row["estimated_hours"],
+                "reference_budget_ids": list(dict.fromkeys(m["reference_budget_id"] for m in chosen)),
+                "reference_hours": [m["hours"] for m in chosen],
+                "rationale": rationale or "No comparable reference was found.",
+                "has_references": not row["unbudgeted"],
+            }
+        )
+    return {
+        "components": priced,
+        "total_hours": round(sum(c["hours"] for c in priced), 1),
+        "unbudgeted_components": [c["name"] for c in priced if not c["has_references"]],
+        "assumptions": assumptions,
+    }
+
+
 async def generate_estimate(state: EstimationState, deps: GraphDependencies) -> dict[str, Any]:
     """Pick the comparable references (LLM) and price each component from them
     (deterministic: median of the selected hours plus the contingency)."""
     with logfire.span("node: generate_estimate") as span:
         components = state.get("components", [])
-        matches = state.get("budget_matches", [])
-        errors: list[str] = []
-        selected_by_component: dict[str, tuple[list[BudgetMatch], str]] = {}
-        assumptions: list[str] = []
-
-        if components and matches:
-            parsed = await _parse(
-                deps,
-                instructions=render_graph_prompt("select_references", matches_per_component=deps.matches_per_component),
-                user_input=_candidates_text(components, matches),
-                output_type=SelectionOutput,
-            )
-            assumptions = [a.strip() for a in parsed.assumptions if a.strip()]
-            canonical = {_normalize(c["name"]): c["name"] for c in components}
-            for selection in parsed.selections:
-                name = canonical.get(_normalize(selection.component))
-                candidates = {m["rank"]: m for m in matches if m["component"] == name}
-                if name is None:
-                    errors.append(f"The selection named an unknown component: '{selection.component}'.")
-                    continue
-                chosen: list[BudgetMatch] = []
-                for position in dict.fromkeys(selection.selected_positions):
-                    if position in candidates:
-                        chosen.append(candidates[position])
-                    else:
-                        errors.append(f"Position {position} does not exist for '{selection.component}'.")
-                selected_by_component[name] = (chosen, selection.rationale.strip())
-
-        priced: list[dict[str, Any]] = []
-        if components:
-            calculation = calculate_estimate(
-                CalculateEstimateArgs(
-                    components=[
-                        ComponentReferences(
-                            name=c["name"],
-                            reference_amounts=[m["hours"] for m in selected_by_component.get(c["name"], ([], ""))[0]],
-                        )
-                        for c in components
-                    ]
-                )
-            )
-            by_name = {row["name"]: row for row in calculation["components"]}
-            for component in components:
-                chosen, rationale = selected_by_component.get(component["name"], ([], ""))
-                row = by_name[component["name"]]
-                priced.append(
-                    {
-                        "name": component["name"],
-                        "category": component["category"],
-                        "hours": row["estimated_hours"],
-                        "reference_budget_ids": list(dict.fromkeys(m["reference_budget_id"] for m in chosen)),
-                        "reference_hours": [m["hours"] for m in chosen],
-                        "rationale": rationale or "No comparable reference was found.",
-                        "has_references": not row["unbudgeted"],
-                    }
-                )
-
-        total = round(sum(c["hours"] for c in priced), 1)
-        unbudgeted = [c["name"] for c in priced if not c["has_references"]]
-        span.set_attribute("total_hours", total)
-        span.set_attribute("unbudgeted_components", len(unbudgeted))
-        estimate = {
-            "components": priced,
-            "total_hours": total,
-            "unbudgeted_components": unbudgeted,
-            "assumptions": assumptions,
-        }
+        selected, assumptions, errors = await select_references(state, deps)
+        calculation = calculate_estimate(calculation_args(components, selected)) if components else {"components": []}
+        estimate = assemble_estimate(components, selected, calculation, assumptions)
+        span.set_attribute("total_hours", estimate["total_hours"])
+        span.set_attribute("unbudgeted_components", len(estimate["unbudgeted_components"]))
         return {"estimate": estimate, "errors": errors}
 
 
 # --- 5. validate_and_consolidate -----------------------------------------------
+NO_COMPONENTS_VALIDATION: dict[str, Any] = {
+    "valid": False,
+    "issues": [{"component": None, "code": "no_components", "message": "No component to estimate."}],
+    "summary": "1 issue(s): no_components",
+}
+
+
+def consolidate_estimate(state: EstimationState) -> dict[str, Any]:
+    """The estimate with its total recomputed from the components."""
+    estimate = dict(state.get("estimate") or {"components": [], "total_hours": 0.0})
+    estimate["total_hours"] = round(sum(c["hours"] for c in estimate.get("components", [])), 1)
+    return estimate
+
+
+def validation_args(estimate: dict[str, Any]) -> ValidateEstimateArgs:
+    return ValidateEstimateArgs(
+        components=[
+            ComponentToValidate(name=c["name"], estimated_hours=c["hours"], reference_amounts=c["reference_hours"])
+            for c in estimate["components"]
+        ],
+        total_hours=estimate["total_hours"],
+    )
+
+
 async def validate_and_consolidate(state: EstimationState, deps: GraphDependencies) -> dict[str, Any]:
     """Recompute the total from the components and run the deterministic checks.
     The outcome is recorded in `validation`; the routing that follows sets the
     final status."""
     with logfire.span("node: validate_and_consolidate") as span:
-        estimate = dict(state.get("estimate") or {"components": [], "total_hours": 0.0})
-        components = estimate.get("components", [])
-        estimate["total_hours"] = round(sum(c["hours"] for c in components), 1)
-
-        if not components:
-            validation = {
-                "valid": False,
-                "issues": [{"component": None, "code": "no_components", "message": "No component to estimate."}],
-                "summary": "1 issue(s): no_components",
-            }
-        else:
-            validation = validate_estimate(
-                ValidateEstimateArgs(
-                    components=[
-                        ComponentToValidate(
-                            name=c["name"], estimated_hours=c["hours"], reference_amounts=c["reference_hours"]
-                        )
-                        for c in components
-                    ],
-                    total_hours=estimate["total_hours"],
-                )
-            )
+        estimate = consolidate_estimate(state)
+        validation = validate_estimate(validation_args(estimate)) if estimate["components"] else NO_COMPONENTS_VALIDATION
         span.set_attribute("valid", validation["valid"])
         span.set_attribute("issues_count", len(validation["issues"]))
         return {"estimate": estimate, "validation": validation}
