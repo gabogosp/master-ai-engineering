@@ -58,3 +58,16 @@ def test_selector_prompt_requires_comparable_functions_not_just_domain():
 def test_classifier_prompt_asks_for_english_function_queries():
     prompt = render_graph_prompt("classify_components")
     assert "Describe functions, not the client or the sector." in prompt
+
+
+def test_component_names_that_mention_authentication_are_not_scrubbed():
+    recorder = SpanTreeRecorder()
+    configure_observability(recorder=recorder)
+    with logfire.span("search component {name}", name="Authentication system") as span:
+        span.set_attribute("rationale", "Implements authentication flows")
+        span.set_attribute("password", "hunter2")
+    tree = recorder.render()
+    assert "search component Authentication system" in tree
+    assert "Implements authentication flows" in tree
+    # Other credential-like keys are still hidden.
+    assert "hunter2" not in tree

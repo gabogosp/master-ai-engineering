@@ -79,6 +79,23 @@ class Settings(BaseSettings):
     # Candidate references kept per component after retrieval.
     graph_matches_per_component: int = 4
 
+    # --- Multi-agent estimation (supervisor + specialists) ---
+    # "llm": the supervisor asks a model which specialist acts next (guarded by
+    # a legality check, a step budget and a deterministic fallback).
+    # "rules": the same ladder is followed without any model call.
+    multiagent_router: Literal["llm", "rules"] = "llm"
+    multiagent_router_model: str = "gpt-5-mini"
+    multiagent_router_effort: Literal["minimal", "low", "medium", "high"] = "minimal"
+    # Hard ceiling on supervisor decisions per run (bounds loops and spend).
+    multiagent_max_steps: int = 8
+    # The run pauses for a person when confidence falls below this value ...
+    multiagent_confidence_threshold: float = 0.6
+    # ... or when more than this many components have no historical reference
+    # (they are costed at zero, so the total has a known hole).
+    multiagent_max_unbudgeted: int = 0
+    # When true a denied tool call raises; otherwise it is recorded and survived.
+    multiagent_privilege_strict: bool = False
+
     # --- Observability (Logfire) ---
     # Without a token nothing leaves the process: spans are only exported when
     # LOGFIRE_TOKEN is present (or when a local exporter is attached).

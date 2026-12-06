@@ -268,3 +268,16 @@ def render_graph_prompt(name: str, *, version: str = "v1", **variables: object) 
     `classify_components` or `select_references`). The data of each step
     travels as the model input, never inside the prompt."""
     return _graph_environment(version).get_template(f"{name}.j2").render(**variables)
+
+
+MULTIAGENT_PROMPTS_DIR = Path(__file__).parent / "multiagent"
+
+
+@lru_cache(maxsize=None)
+def _multiagent_environment(version: str) -> Environment:
+    return _jinja_environment(MULTIAGENT_PROMPTS_DIR, version)
+
+
+def render_multiagent_prompt(name: str, *, version: str = "v1", **variables: object) -> str:
+    """System prompt of the supervisor of the multi-agent estimation flow."""
+    return _multiagent_environment(version).get_template(f"{name}.j2").render(**variables)
