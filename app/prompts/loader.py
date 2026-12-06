@@ -253,3 +253,18 @@ def render_agent_system_prompt(*, max_iterations: int, version: str = "v1") -> s
     user input, not inside the prompt; the turn budget is the only variable,
     so the model can plan its searches against it."""
     return _agent_environment(version).get_template("system.j2").render(max_iterations=max_iterations)
+
+
+GRAPH_PROMPTS_DIR = Path(__file__).parent / "graph"
+
+
+@lru_cache(maxsize=None)
+def _graph_environment(version: str) -> Environment:
+    return _jinja_environment(GRAPH_PROMPTS_DIR, version)
+
+
+def render_graph_prompt(name: str, *, version: str = "v1", **variables: object) -> str:
+    """System prompt of one step of the estimation graph (`extract_requirements`,
+    `classify_components` or `select_references`). The data of each step
+    travels as the model input, never inside the prompt."""
+    return _graph_environment(version).get_template(f"{name}.j2").render(**variables)

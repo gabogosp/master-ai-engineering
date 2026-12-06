@@ -70,6 +70,21 @@ class Settings(BaseSettings):
     # Hard stop for the loop, in addition to its natural exit.
     agent_max_iterations: int = 10
 
+    # --- Estimation graph (LangGraph, sequential) ---
+    # The extraction, classification and selection steps are short
+    # structured-output calls, so a small model with low effort is enough;
+    # every number in the estimate comes from deterministic code.
+    graph_model: str = "gpt-5-mini"
+    graph_reasoning_effort: Literal["minimal", "low", "medium", "high"] = "low"
+    # Candidate references kept per component after retrieval.
+    graph_matches_per_component: int = 4
+
+    # --- Observability (Logfire) ---
+    # Without a token nothing leaves the process: spans are only exported when
+    # LOGFIRE_TOKEN is present (or when a local exporter is attached).
+    logfire_service_name: str = "estimator-ai-service"
+    logfire_console: bool = False
+
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
 
