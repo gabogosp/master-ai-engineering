@@ -1,0 +1,46 @@
+Verificación del despliegue local  (2026-12-13 09:57:58)
+
+== 1. Los servicios están arriba y sanos
+SERVICE            STATUS                   PORTS
+ai-service         Up 7 minutes (healthy)   8000/tcp
+business-backend   Up 9 seconds (healthy)   0.0.0.0:8501->8501/tcp, [::]:8501->8501/tcp
+redis              Up 7 minutes (healthy)   6379/tcp
+vector-db          Up 7 minutes (healthy)   5432/tcp
+  [ OK ] business-backend: healthy
+  [ OK ] ai-service: healthy
+  [ OK ] vector-db: healthy
+  [ OK ] redis: healthy
+
+== 2. El backend de negocio responde desde el host (puerto 8501)
+  [ OK ] GET http://localhost:8501/ -> 200
+
+== 3. El servicio IA NO es accesible desde el host, y sí desde la red interna
+  [ OK ] http://localhost:8000/health no responde desde el host (conexión rechazada)
+  [ OK ] ai-service no publica ningún puerto en el host
+  [ OK ] desde la red, /health por nombre de servicio (sin token) -> 200
+  [ OK ] sin X-Service-Token en una ruta protegida -> 401
+  [ OK ] con token incorrecto -> 401
+  [ OK ] con el token correcto (422 = autenticado, payload vacío) -> 422
+
+== 4. Estimación de extremo a extremo (cliente -> servicio IA con token -> BBDD vectorial -> respuesta)
+  POST /estimate/grounded -> 200
+  fragmentos recuperados de la BBDD vectorial: 5
+  líneas de la estimación: 5 (4 con fuente)
+  horas afirmadas: 600.0   horas verificadas: 600.0
+    - Settlement reconciliation                        con fuente
+    - Payment gateway core                             con fuente
+    - Real-time fraud detection                        con fuente
+    - Merchant dashboard                               con fuente
+    - Fraud detection and settlement reconciliation    sin fuente
+  [ OK ] la respuesta trae fuentes recuperadas y líneas de estimación
+
+== 5. Los datos sobreviven a un reinicio completo (down + up)
+  antes:   documents=15  chunks=52
+  después: documents=15  chunks=52
+  [ OK ] el corpus ingestado sigue ahí tras down + up
+  [ OK ] business-backend vuelve a estar healthy sin pasos manuales
+  [ OK ] ai-service vuelve a estar healthy sin pasos manuales
+  [ OK ] vector-db vuelve a estar healthy sin pasos manuales
+  [ OK ] redis vuelve a estar healthy sin pasos manuales
+
+RESULTADO: todas las comprobaciones pasan.
