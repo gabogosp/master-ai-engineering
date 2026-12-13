@@ -10,6 +10,7 @@ from app.graph.router import router as graph_router
 from app.graph.runtime import lifespan
 from app.grounded_estimation.router import router as grounded_estimation_router
 from app.logging_config import configure_logging
+from app.multiagent.router import router as multiagent_router
 from app.routers import estimations, sessions
 
 # Las librerías de terceros (uvicorn, httpx...) siguen en logging estándar,
@@ -35,6 +36,7 @@ app.include_router(embeddings_router)
 app.include_router(grounded_estimation_router)
 app.include_router(agent_router)
 app.include_router(graph_router)
+app.include_router(multiagent_router)
 configure_observability(app)
 
 

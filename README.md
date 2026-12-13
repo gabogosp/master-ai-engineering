@@ -64,6 +64,12 @@ Las variables se leen del archivo `.env`. Cualquier variable que falte usa su va
 | `GRAPH_MODEL` | Modelo de los tres pasos con LLM del grafo de estimación | `gpt-5-mini` |
 | `GRAPH_REASONING_EFFORT` | Esfuerzo de razonamiento de esos pasos (`minimal`, `low`, `medium`, `high`) | `low` |
 | `GRAPH_MATCHES_PER_COMPONENT` | Referencias candidatas que se conservan por componente | `4` |
+| `MULTIAGENT_ROUTER` | Cómo decide el supervisor el siguiente agente: `llm` o `rules` (sin llamar al modelo) | `llm` |
+| `MULTIAGENT_ROUTER_MODEL` | Modelo del supervisor | `gpt-5-mini` |
+| `MULTIAGENT_MAX_STEPS` | Tope de decisiones del supervisor por ejecución | `8` |
+| `MULTIAGENT_CONFIDENCE_THRESHOLD` | Por debajo de esta confianza la ejecución se pausa para revisión humana | `0.6` |
+| `MULTIAGENT_MAX_UNBUDGETED` | Componentes sin referencia que se toleran antes de pausar | `0` |
+| `MULTIAGENT_PRIVILEGE_STRICT` | Si es `true`, una llamada a una herramienta fuera del privilegio lanza error en lugar de registrarse | `false` |
 | `LOGFIRE_TOKEN` | Si se define, las trazas se envían también a Logfire; sin él todo queda local | sin valor |
 
 Con **una sola** API key de LLM configurada, el servicio funciona sin fallback. Con las dos, si el proveedor primario falla (rate limit, error 5xx, timeout), el [Router de LiteLLM](https://docs.litellm.ai/) reintenta automáticamente con el otro proveedor — incluso en las llamadas de salida estructurada (ver más abajo).
@@ -233,7 +239,7 @@ Agregar una versión nueva (`v3/`) no requiere tocar el resto del código: el lo
 
 ## Interfaz Web (Streamlit)
 
-`streamlit_app.py` es un **cliente HTTP** del servicio IA (no importa su código Python). Tiene cinco pestañas, todas bloqueantes (ver nota sobre streaming más arriba):
+`streamlit_app.py` es un **cliente HTTP** del servicio IA (no importa su código Python). Tiene seis pestañas, todas bloqueantes (ver nota sobre streaming más arriba):
 
 **⚡ Estimación rápida**:
 - Formulario tipado: descripción + `project_type`/`detail_level`/`output_format`/`prompt_version`, y una sección opcional para proyectos de referencia.
@@ -261,6 +267,11 @@ Agregar una versión nueva (`v3/`) no requiere tocar el resto del código: el lo
 - Cuadro para pegar la transcripción, un selector con tres transcripciones de ejemplo y el diagrama del grafo.
 - `POST /estimate/graph` (ruta de primer nivel); ver la sección "Grafo de estimación". El resultado muestra el estado final (validada o a revisión), el total, el diagrama con el nodo final alcanzado resaltado, la tabla de componentes con sus referencias, los problemas de la validación y los supuestos.
 - Un formulario consulta el estado guardado en Postgres de una ejecución por su identificador (`GET /estimate/graph/{id}`), prellenado con el de la última ejecución.
+
+**👥 Agentes y revisión humana**:
+- Cuadro para pegar la transcripción, un selector con un caso límite sin precedente (se espera una pausa) y dos ejemplos más, y el diagrama del supervisor con sus agentes.
+- `POST /estimate/agents` (ruta de primer nivel); ver la sección "Estimación multiagente". El resultado muestra el estado, la confianza, la tabla de componentes, las decisiones del supervisor (quién decidió y por qué), la auditoría de acciones y las llamadas a herramientas fuera del privilegio declarado.
+- Si la ejecución queda en pausa se muestran sus motivos y un formulario para aprobar, ajustar las horas de los componentes o rechazar; al enviarlo se reanuda desde el punto guardado en Postgres (`POST /estimate/agents/{id}/resume`). Otro formulario recupera una ejecución por su identificador (`GET /estimate/agents/{id}`).
 
 ## Conversación multi-turno con memoria
 
@@ -524,11 +535,33 @@ PYTHONPATH=. uv run python scripts/run_graph.py evals/agent/transcripts/complex.
 
 El diseño, los resultados, los tiempos por nodo y las limitaciones están en `grafo-estimacion.md`.
 
+## Estimación multiagente
+
+`POST /estimate/agents` reorganiza la estimación como un supervisor que coordina cuatro agentes especializados (`requirements_extractor`, `budget_searcher`, `estimate_generator`, `coherence_validator`), cada uno con acceso solo a sus herramientas; el extractor no tiene ninguna. El supervisor está hecho a mano con `StateGraph` y `Command`: cada decisión de enrutado queda en la traza y en el estado. Si la estimación no es fiable (confianza baja, componentes sin ninguna referencia histórica o fuera de rango) la ejecución se pausa con `interrupt()` sobre el checkpointer de Postgres y responde `status = "awaiting_human_review"`; `POST /estimate/agents/{id}/resume` la reanuda con la decisión de una persona (`approve`, `adjust` o `reject`). Cada acción de cada agente se audita con `structlog`.
+
+```bash
+python3 -c "import json,sys; print(json.dumps({'transcript': open(sys.argv[1]).read()}))" \
+  evals/multiagent/transcripts/orbita_edge_case.txt \
+  | curl -X POST localhost:8000/estimate/agents -H "Content-Type: application/json" -d @-
+
+curl -X POST localhost:8000/estimate/agents/<estimation_id>/resume -H "Content-Type: application/json" \
+  -d '{"decision": "approve", "note": "revisado"}'
+```
+
+Para ver una ejecución completa con pausa y reanudación, con su traza local:
+
+```bash
+PYTHONPATH=. uv run python scripts/run_multiagent.py evals/multiagent/transcripts/orbita_edge_case.txt \
+  --decision adjust --hours "QKD=320" --out evals/multiagent/trace_orbita_edge_case.txt
+```
+
+El diseño, los umbrales de la pausa, los resultados y las limitaciones están en `multiagente.md`.
+
 ## Estructura
 
 ```
 master-ai-engineering/
-├── streamlit_app.py             # Cliente web (5 pestañas: formulario, conversación, estimación con fuentes, agente y grafo; todas bloqueantes)
+├── streamlit_app.py             # Cliente web (6 pestañas: formulario, conversación, estimación con fuentes, agente, grafo y agentes con revisión humana; todas bloqueantes)
 ├── Dockerfile                    # Imagen del servicio "servicio_ia" (antes solo corría con uv run)
 ├── docker-compose.yml           # Redis Stack + Postgres/pgvector + servicio_ia
 ├── alembic.ini
@@ -542,7 +575,8 @@ master-ai-engineering/
 │   ├── seed_corpus.py             # Ingesta data/budgets_sample.json completo, un POST /embeddings/ingest por presupuesto (idempotente)
 │   ├── query_examples.py          # Ejercita POST /search con 5 queries representativas del corpus
 │   ├── run_agent.py               # Ejecuta el agente de estimación sobre una transcripción e imprime su traza
-│   └── run_graph.py               # Ejecuta el grafo de estimación y escribe su traza local (árbol de spans)
+│   ├── run_graph.py               # Ejecuta el grafo de estimación y escribe su traza local (árbol de spans)
+│   └── run_multiagent.py          # Ejecuta el flujo multiagente hasta la pausa, lo reanuda desde el checkpoint y escribe la traza
 ├── evals/
 │   ├── dataset.py                # GoldenCase + load_dataset()
 │   ├── golden_dataset.json       # 16 casos dorados
@@ -550,6 +584,7 @@ master-ai-engineering/
 │   ├── run.py                     # CLI: uv run python -m evals.run --mode actor|acb
 │   ├── agent/                     # Transcripciones de prueba del agente y la traza de la compleja
 │   ├── graph/                     # Trazas locales del grafo de estimación (una por transcripción)
+│   ├── multiagent/                # Transcripción de caso límite y traza de la ejecución con pausa humana
 │   └── stress/
 │       ├── scenarios.py           # 3 perfiles multi-turno (growing/pivot/contradiction) para el stress-test del CAG
 │       └── fixtures/
@@ -618,6 +653,7 @@ master-ai-engineering/
 │   │   └── cache.py                # Cache exact-match sobre Redis
 │   ├── db.py                      # Engine + async_sessionmaker de SQLAlchemy sobre DATABASE_URL, dependency get_session
 │   ├── graph/                     # Grafo de estimación (LangGraph): state, nodes, build, runtime (checkpointer Postgres), observability (Logfire), diagram, router
+│   ├── multiagent/                # Supervisor y agentes especializados: state, supervisor, agents, privilege (privilegios y auditoría), gate (revisión humana), build, runtime, router, diagram
 │   └── embedding_pipeline/        # Chunking, embeddings y búsqueda semántica sobre presupuestos históricos
 │       ├── schemas.py             # Budget, BudgetComponent, Chunk, EmbeddedChunk, IngestRequest/Response, SearchRequest/Response
 │       ├── chunker.py             # JSONStructuralChunker: 1 componente = 1 chunk
@@ -649,6 +685,7 @@ Todos corren con mocks de LLM (sin API keys reales para generar estimaciones) y 
 - **`ConversationHistory`** (`test_sessions.py`): `to_messages_list` nunca deja dos mensajes del mismo rol consecutivos (el resumen se fusiona, no se agrega aparte).
 - **Boss** (`test_boss.py`): acepta en la primera pasada, itera y después acepta, sintetiza en `reject` y al agotar el presupuesto de iteraciones, el piso de confianza sintetizada nunca cruza el umbral de "Out of scope:".
 - **Grafo de estimación** (`tests/graph/`, sin red): orden de los nodos, cálculo desde las referencias elegidas, las dos salidas de la arista condicional, acumuladores, búsqueda fallida, aislamiento de hilos del checkpointer, endpoint y un span por nodo.
+- **Estimación multiagente** (`tests/multiagent/`, sin red): enrutado del supervisor y sus frenos, privilegios y auditoría, condiciones de la pausa humana, reanudación desde el checkpoint sin filas duplicadas, endpoints (`409`, `404`, `502`) y la pestaña de Streamlit.
 - **Framework de evals** (`test_evals.py`): el dataset dorado carga completo (16 casos, ids únicos) y cada métrica (`SchemaAdherenceMetric`, `CostBoundsMetric`, `ContentRecallMetric`) se prueba por separado con resultados sintéticos.
 
 ## Cómo mejorar las estimaciones

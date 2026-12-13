@@ -84,6 +84,14 @@ def _format_attributes(span: ReadableSpan) -> str:
     return f"  [{', '.join(items)}]" if items else ""
 
 
+def _keep_auth_wording(match: logfire.ScrubMatch) -> Any:
+    """Logfire hides any text containing "auth" as if it were a credential. Here
+    the spans carry component names and rationales written by the flow itself
+    ("Authentication system"), so that one pattern is allowed through; the others
+    (password, secret, token, api key...) keep being scrubbed."""
+    return match.value if match.pattern_match.group(0).lower() == "auth" else None
+
+
 def configure_observability(
     app: FastAPI | None = None, *, recorder: SpanTreeRecorder | None = None
 ) -> None:
@@ -100,6 +108,7 @@ def configure_observability(
         send_to_logfire="if-token-present",
         console=None if settings.logfire_console else False,
         additional_span_processors=extra,
+        scrubbing=logfire.ScrubbingOptions(callback=_keep_auth_wording),
     )
     if app is not None:
         logfire.instrument_fastapi(app)
