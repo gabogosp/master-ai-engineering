@@ -58,9 +58,12 @@ COPY --chown=appuser:appgroup --chmod=755 docker-entrypoint.sh /app/docker-entry
 # El venv primero en el PATH: `python` y `uvicorn` resuelven a los del venv, sin
 # necesidad de `uv run` (que intentaría sincronizar dependencias al arrancar).
 # Logs sin búfer, para verlos al instante en `docker compose logs`.
+# REQUIRE_SERVICE_TOKEN: la imagen no arranca sin token de servicio, ni siquiera con
+# un `docker run` suelto fuera de Compose (ver docker-entrypoint.sh).
 ENV PATH="/app/.venv/bin:${PATH}" \
     PYTHONUNBUFFERED=1 \
-    PYTHONDONTWRITEBYTECODE=1
+    PYTHONDONTWRITEBYTECODE=1 \
+    REQUIRE_SERVICE_TOKEN=true
 
 # Directorio de la caché de modelos de Hugging Face, creado ya con su dueño. Al
 # montar un volumen con nombre encima, Docker copia el dueño de este directorio al

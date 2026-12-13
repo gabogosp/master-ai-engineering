@@ -12,6 +12,15 @@
 # tras 10 segundos a la fuerza.
 set -e
 
+# La imagen activa REQUIRE_SERVICE_TOKEN: sin AI_SERVICE_TOKEN no se arranca. Se
+# comprueba aquí, antes de migrar, para fallar rápido y sin tocar la base de datos;
+# vale tanto para el servicio IA como para el cliente, que también necesita el token.
+if [ "${REQUIRE_SERVICE_TOKEN:-false}" = "true" ] && [ -z "${AI_SERVICE_TOKEN:-}" ]; then
+    echo "[entrypoint] ERROR: AI_SERVICE_TOKEN no está definido. Sin él el servicio aceptaría" >&2
+    echo "[entrypoint] peticiones sin autenticar. Genera uno con: openssl rand -hex 32" >&2
+    exit 1
+fi
+
 if [ "${RUN_MIGRATIONS:-true}" = "true" ]; then
     echo "[entrypoint] aplicando migraciones..."
     alembic upgrade head

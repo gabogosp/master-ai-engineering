@@ -14,6 +14,10 @@ class Settings(BaseSettings):
     # X-Service-Token). Vacío o ausente desactiva la comprobación: solo para
     # desarrollo local y tests. Ver app/service_token.py.
     ai_service_token: str | None = None
+    # Si es True, el servicio se niega a arrancar sin token en lugar de aceptar
+    # peticiones sin autenticar. La imagen de Docker la activa; en local queda
+    # desactivada para poder usar `uv run uvicorn` sin configuración.
+    require_service_token: bool = False
     redis_url: str = "redis://localhost:6379/0"
     database_url: str = "postgresql+asyncpg://estimator:estimator@localhost:5433/estimator"
     cache_ttl_seconds: int = 86400
@@ -106,7 +110,10 @@ class Settings(BaseSettings):
     logfire_service_name: str = "estimator-ai-service"
     logfire_console: bool = False
 
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+    # env_ignore_empty: una variable presente pero vacía (`CACHE_TTL_SECONDS=`) se
+    # trata como no definida y conserva su valor por defecto. Sin esto llega como
+    # cadena vacía y rompe la validación de los campos numéricos.
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore", env_ignore_empty=True)
 
 
 settings = Settings()

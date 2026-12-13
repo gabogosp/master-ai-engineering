@@ -14,10 +14,12 @@ Decisiones de diseño:
   del endpoint pasa sin tocarse; solo se interviene para rechazar.
 * **`secrets.compare_digest`, nunca `==`.** La comparación normal corta en el
   primer byte distinto, y ese tiempo de respuesta filtra el prefijo del secreto.
-* **Un token sin configurar apaga la protección.** Es deliberado: la capa envuelve
-  la aplicación entera y, encendida por defecto, rompería los tests y cualquier
-  `uv run uvicorn` local. En Docker no hay riesgo de olvido: el compose se niega a
-  arrancar sin `AI_SERVICE_TOKEN`.
+* **Un token sin configurar apaga la protección, salvo que se exija.** En local es
+  deliberado: la capa envuelve la aplicación entera y, encendida por defecto,
+  rompería los tests y cualquier `uv run uvicorn`. En Docker no puede pasar en
+  silencio: el compose se niega a arrancar sin `AI_SERVICE_TOKEN`, y la imagen
+  activa `REQUIRE_SERVICE_TOKEN`, de modo que tampoco arranca con un `docker run`
+  suelto sin token (el entrypoint falla antes de tocar la base de datos).
 * **El valor del token no se escribe nunca en logs ni en respuestas.** Solo se
   registra si la cabecera faltaba o no coincidía.
 """
@@ -50,6 +52,26 @@ EXEMPT_PATHS = frozenset({"/health", "/docs", "/docs/oauth2-redirect", "/redoc",
 
 def current_token() -> str | None:
     return settings.ai_service_token or None
+
+
+def ensure_token_configured() -> None:
+    """Comprobación de arranque: sin token, el servicio acepta cualquier petición.
+
+    Con `require_service_token` activo (la imagen de Docker lo activa) se niega a
+    arrancar. Sin él (desarrollo local) solo avisa, porque ahí el token vacío es
+    una comodidad deliberada.
+    """
+    if current_token():
+        return
+    if settings.require_service_token:
+        raise RuntimeError(
+            "AI_SERVICE_TOKEN no está definido y REQUIRE_SERVICE_TOKEN está activo: el servicio "
+            "aceptaría peticiones sin autenticar. Define el token (openssl rand -hex 32)."
+        )
+    logger.warning(
+        "service_token_disabled",
+        detail="AI_SERVICE_TOKEN no está definido: el servicio acepta peticiones sin autenticar.",
+    )
 
 
 def service_headers() -> dict[str, str]:

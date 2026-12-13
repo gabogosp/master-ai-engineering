@@ -14,7 +14,13 @@ from fastapi.testclient import TestClient
 from structlog.testing import capture_logs
 
 from app.main import app as real_app
-from app.service_token import EXEMPT_PATHS, SERVICE_TOKEN_HEADER, ServiceTokenMiddleware, service_headers
+from app.service_token import (
+    EXEMPT_PATHS,
+    SERVICE_TOKEN_HEADER,
+    ServiceTokenMiddleware,
+    ensure_token_configured,
+    service_headers,
+)
 
 TOKEN = "token-de-prueba-0123456789abcdef"
 GOOD = {SERVICE_TOKEN_HEADER: TOKEN}
@@ -178,3 +184,33 @@ def test_service_headers_carry_the_configured_token(monkeypatch):
 def test_service_headers_are_empty_without_token(monkeypatch, unset):
     monkeypatch.setattr("app.config.settings.ai_service_token", unset)
     assert service_headers() == {}
+
+
+# --- arranque: un token vacío no puede pasar en silencio ------------------------------
+def test_startup_refuses_without_token_when_required(monkeypatch):
+    monkeypatch.setattr("app.config.settings.ai_service_token", None)
+    monkeypatch.setattr("app.config.settings.require_service_token", True)
+    with pytest.raises(RuntimeError, match="AI_SERVICE_TOKEN"):
+        ensure_token_configured()
+
+
+def test_startup_refuses_with_empty_string_token_when_required(monkeypatch):
+    monkeypatch.setattr("app.config.settings.ai_service_token", "")
+    monkeypatch.setattr("app.config.settings.require_service_token", True)
+    with pytest.raises(RuntimeError):
+        ensure_token_configured()
+
+
+def test_startup_accepts_a_configured_token_when_required(monkeypatch):
+    monkeypatch.setattr("app.config.settings.ai_service_token", TOKEN)
+    monkeypatch.setattr("app.config.settings.require_service_token", True)
+    ensure_token_configured()
+
+
+def test_startup_only_warns_without_token_in_local_mode(monkeypatch):
+    """En local (sin la bandera) un token vacío es una comodidad, pero avisa."""
+    monkeypatch.setattr("app.config.settings.ai_service_token", None)
+    monkeypatch.setattr("app.config.settings.require_service_token", False)
+    with capture_logs() as logs:
+        ensure_token_configured()
+    assert [entry["event"] for entry in logs] == ["service_token_disabled"]
