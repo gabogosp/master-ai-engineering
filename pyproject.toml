@@ -29,6 +29,9 @@ dependencies = [
     "streamlit>=1.64.0",
     "structlog>=26.1.0",
     "tiktoken>=0.7.0",
+    # Declarada de forma directa para que [tool.uv.sources] (más abajo) le aplique:
+    # esa regla no alcanza a las dependencias transitivas.
+    "torch>=2.15.0",
     "uvicorn[standard]>=0.53.0",
 ]
 
@@ -53,3 +56,15 @@ asyncio_mode = "auto"
 # TestClient, pero del lado de pytest-asyncio en vez de Starlette.
 asyncio_default_test_loop_scope = "session"
 
+
+# torch llega como dependencia de sentence-transformers. El paquete de PyPI para
+# Linux arrastra las librerías CUDA de NVIDIA (~4 GB) y triton, que un servidor
+# sin GPU no usa. En Linux se toma la build para CPU del índice oficial de
+# PyTorch; en macOS y Windows se mantiene PyPI, que ya es de CPU.
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
