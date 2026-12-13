@@ -25,6 +25,12 @@ business-backend ──────► ai-service ──────► vector-d
 Postgres: los embeddings viven en una columna `vector` junto a las sesiones y los checkpoints de
 los grafos. El cliente no tiene datos propios, así que no hay una segunda base relacional.
 
+**La imagen pesa unas 2,3 GB.** `torch` llega como dependencia de `sentence-transformers`, y el
+paquete de PyPI para Linux arrastra las librerías CUDA de NVIDIA y `triton` (unos 5 GB que un
+servidor sin GPU no usa). `pyproject.toml` declara `torch` de forma directa y, solo en Linux, lo
+toma del índice de PyTorch para CPU; en macOS y Windows se mantiene PyPI. Con eso la imagen pasó
+de 10,2 GB a 2,26 GB, y el reranker sigue funcionando en CPU.
+
 **Solo `business-backend` publica un puerto.** El servicio IA custodia la clave del LLM; si se
 publicara, cualquiera que llegase a la máquina podría llamarlo saltándose el cliente. Además de no
 estar publicado, exige un token de servicio (ver más abajo): son dos defensas distintas.
@@ -199,9 +205,16 @@ producción": el override publica cosas que allí serían un agujero.
 
 No son redundantes: el token **no** sustituye a no publicar el puerto, y no publicarlo no
 sustituye al token. El middleware cubre toda la aplicación (no ruta por ruta), compara con
-`secrets.compare_digest` y nunca escribe el valor en logs ni en respuestas. Si `AI_SERVICE_TOKEN`
-está vacío el middleware se desactiva (útil para tests y `uv run` local); en Docker no puede
-ocurrir porque el compose exige el token.
+`secrets.compare_digest` y nunca escribe el valor en logs ni en respuestas.
+
+**Un token vacío no puede pasar en silencio en Docker.** En local (`uv run uvicorn`) un token
+vacío desactiva la comprobación, y avisa en el log: es cómodo para desarrollar y para los tests.
+Pero la imagen activa `REQUIRE_SERVICE_TOKEN=true`, así que hay tres barreras:
+
+1. Compose se niega a evaluar el fichero si falta `AI_SERVICE_TOKEN` (o está vacío).
+2. El entrypoint de la imagen se niega a arrancar sin él, antes de tocar la base de datos; vale
+   también para un `docker run` suelto, fuera de Compose.
+3. La aplicación misma lanza un error al arrancar si se le exige el token y no lo tiene.
 
 ---
 
@@ -210,16 +223,13 @@ ocurrir porque el compose exige el token.
 Esto deja el sistema **reproducible y con una frontera de seguridad**, no endurecido. Lo que queda,
 dicho de forma explícita:
 
-1. **La imagen pesa unos 10 GB.** Casi la mitad son librerías CUDA de NVIDIA que `torch` instala
-   por defecto y un servidor sin GPU no usa. Instalar `torch` solo para CPU la recortaría
-   notablemente; implica tocar `pyproject.toml` y `uv.lock`.
-2. **Vulnerabilidades conocidas** en la imagen base y en dependencias, sin revisar.
-3. **Secretos en `.env`.** Suficiente en local; en la nube van a un gestor de secretos.
-4. **Sin TLS.** El tráfico entre contenedores va en claro por la red interna.
-5. **El cliente no autentica a las personas.** El token protege la comunicación entre servicios, no
+1. **Vulnerabilidades conocidas** en la imagen base y en dependencias, sin revisar.
+2. **Secretos en `.env`.** Suficiente en local; en la nube van a un gestor de secretos.
+3. **Sin TLS.** El tráfico entre contenedores va en claro por la red interna.
+4. **El cliente no autentica a las personas.** El token protege la comunicación entre servicios, no
    quién usa la interfaz.
-6. **Una réplica de cada servicio**, sin límites de recursos.
-7. **Solo `/health` (vivo).** No hay una comprobación de "listo" que verifique las dependencias.
+5. **Una réplica de cada servicio**, sin límites de recursos.
+6. **Solo `/health` (vivo).** No hay una comprobación de "listo" que verifique las dependencias.
 
 ---
 
@@ -234,9 +244,21 @@ mismo valor: ambos lo toman del `.env` de la raíz.
 
 **El puerto 8501 ya está ocupado.** Usa `BUSINESS_BACKEND_PORT=8600 docker compose up`.
 
+**`scripts/verify_compose.sh` se detiene con "El puerto 8000 del host está ocupado".** Hay un
+proceso local (normalmente un `uv run uvicorn`) escuchando en el 8000. Contestaría al `curl` de la
+comprobación 3 y no se sabría si responde el contenedor o ese proceso, así que el script no da un
+veredicto engañoso: se para y dice quién ocupa el puerto. Detén ese proceso y repite.
+
+**El contenedor se detiene al arrancar con "AI_SERVICE_TOKEN no está definido".** La imagen exige
+el token (`REQUIRE_SERVICE_TOKEN=true`). Pásalo con `-e AI_SERVICE_TOKEN=...` o define la variable
+en `.env` si usas Compose.
+
 **Contenedores o redes de una versión anterior del compose.**
 `docker compose up --remove-orphans` elimina los de servicios que ya no existen. Los volúmenes se
 conservan.
+
+**Una variable vacía en `.env` (`CACHE_TTL_SECONDS=`).** No rompe nada: la configuración trata
+las cadenas vacías como no definidas y usa el valor por defecto.
 
 **Los tests fallan con 401.** Ocurre si `AI_SERVICE_TOKEN` está en el entorno y un test no lo
 neutraliza; `tests/conftest.py` lo hace de forma automática para toda la suite.

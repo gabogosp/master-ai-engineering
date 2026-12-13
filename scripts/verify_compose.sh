@@ -58,6 +58,24 @@ if ! config_error="$(docker compose config --quiet 2>&1)"; then
     exit 2
 fi
 
+# La comprobación 3 consiste en que nada conteste en localhost:8000. Si un proceso
+# del host (por ejemplo un `uv run uvicorn`) ya escucha ahí, contestaría al curl y no
+# habría forma de saber si responde el contenedor o ese proceso: el resultado sería
+# inconcluyente, así que se para antes de gastar una llamada al LLM. Si en cambio es
+# Compose quien publica el puerto, no se aborta: la comprobación 3 lo detecta y falla.
+compose_publishes_8000="$(docker compose port ai-service 8000 2>/dev/null)"
+if [ -z "$compose_publishes_8000" ] || [ "$compose_publishes_8000" = ":0" ]; then
+    if command -v lsof >/dev/null 2>&1; then
+        holder="$(lsof -nP -iTCP:8000 -sTCP:LISTEN 2>/dev/null | awk 'NR>1 {printf "%s (PID %s) ", $1, $2}')"
+        if [ -n "$holder" ]; then
+            echo "El puerto 8000 del host está ocupado por: $holder" >&2
+            echo "La comprobación 3 (el servicio IA no es accesible desde el host) no sería concluyente." >&2
+            echo "Detén ese proceso y vuelve a ejecutar el script." >&2
+            exit 2
+        fi
+    fi
+fi
+
 echo "Verificación del despliegue local  ($(date '+%Y-%m-%d %H:%M:%S'))"
 
 # -----------------------------------------------------------------------------
@@ -76,7 +94,7 @@ if [ "$code" = "200" ]; then pass "GET http://localhost:$PORT/ -> 200"; else fai
 # -----------------------------------------------------------------------------
 title "3. El servicio IA NO es accesible desde el host, y sí desde la red interna"
 if curl -s -o /dev/null --max-time 3 http://localhost:8000/health; then
-    fail "http://localhost:8000/health responde: el servicio IA está expuesto (¿hay un uvicorn local o un 'ports:'?)"
+    fail "http://localhost:8000/health responde: el servicio IA está expuesto al host (¿hay un 'ports:' en ai-service?)"
 else
     pass "http://localhost:8000/health no responde desde el host (conexión rechazada)"
 fi

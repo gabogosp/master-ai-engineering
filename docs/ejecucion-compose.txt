@@ -1,11 +1,11 @@
-Verificación del despliegue local  (2026-12-13 09:57:58)
+Verificación del despliegue local  (2026-12-13 10:25:33)
 
 == 1. Los servicios están arriba y sanos
-SERVICE            STATUS                   PORTS
-ai-service         Up 7 minutes (healthy)   8000/tcp
-business-backend   Up 9 seconds (healthy)   0.0.0.0:8501->8501/tcp, [::]:8501->8501/tcp
-redis              Up 7 minutes (healthy)   6379/tcp
-vector-db          Up 7 minutes (healthy)   5432/tcp
+SERVICE            STATUS                    PORTS
+ai-service         Up 2 minutes (healthy)    8000/tcp
+business-backend   Up 2 minutes (healthy)    0.0.0.0:8501->8501/tcp, [::]:8501->8501/tcp
+redis              Up 27 minutes (healthy)   6379/tcp
+vector-db          Up 27 minutes (healthy)   5432/tcp
   [ OK ] business-backend: healthy
   [ OK ] ai-service: healthy
   [ OK ] vector-db: healthy

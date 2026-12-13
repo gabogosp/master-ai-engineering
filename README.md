@@ -53,6 +53,7 @@ Las variables se leen del archivo `.env`. Cualquier variable que falte usa su va
 | `CACHE_TTL_SECONDS` | TTL de las entradas en cache exact-match | `86400` (24h) |
 | `BACKEND_URL` | URL del servicio IA que consume el cliente Streamlit | `http://localhost:8000` |
 | `AI_SERVICE_TOKEN` | Secreto compartido cliente → servicio IA (cabecera `X-Service-Token`). Vacío desactiva la comprobación (solo desarrollo local); Docker lo exige | sin valor |
+| `REQUIRE_SERVICE_TOKEN` | Si es `true`, el servicio se niega a arrancar sin `AI_SERVICE_TOKEN`. La imagen de Docker la activa; en local queda desactivada | `false` |
 | `BUSINESS_BACKEND_PORT` | Puerto del host donde Docker publica el cliente Streamlit | `8501` |
 | `MAX_CONVERSATION_TURNS` | Ventana deslizante del historial conversacional | `6` |
 | `MAX_ATTACHMENT_CHARS` | Tope duro de caracteres por adjunto extraído | `60000` |
