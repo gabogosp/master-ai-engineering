@@ -9,6 +9,7 @@ from app.graph.diagram import graph_diagram
 from app.multiagent.diagram import agents_diagram
 from app.prompts.loader import render_estimation_prompt
 from app.schemas import DetailLevel, EstimationRequest, OutputFormat, ProjectType
+from app.service_token import service_headers
 
 PROMPT_VERSIONS = ["v1", "v2"]
 MAX_REFERENCE_PROJECTS = 2
@@ -23,7 +24,7 @@ def call_estimate(payload: dict, prompt_version: str) -> dict:
     valida la forma contra el modelo antes de devolverla, lo que a su vez
     hace que no se pueda transmitir en streaming token por token."""
     url = f"{settings.backend_url}/api/v1/estimate"
-    with httpx.Client(timeout=httpx.Timeout(120.0)) as client:
+    with httpx.Client(headers=service_headers(), timeout=httpx.Timeout(120.0)) as client:
         response = client.post(url, json=payload, params={"prompt_version": prompt_version})
 
     if response.status_code != 200:
@@ -42,7 +43,7 @@ def call_session_estimate(session_id: str, transcript: str, uploaded_files: list
         ("attachments", (f.name, f.getvalue(), f.type or "application/octet-stream"))
         for f in uploaded_files
     ]
-    with httpx.Client(timeout=httpx.Timeout(120.0)) as client:
+    with httpx.Client(headers=service_headers(), timeout=httpx.Timeout(120.0)) as client:
         response = client.post(url, data={"transcript": transcript}, files=files or None)
 
     if response.status_code != 200:
@@ -105,7 +106,7 @@ def render_prompt_preview(placeholder, system_prompt: str | None, prompt_version
 
 def create_conversation_session() -> str:
     url = f"{settings.backend_url}/api/v1/sessions"
-    with httpx.Client(timeout=httpx.Timeout(30.0)) as client:
+    with httpx.Client(headers=service_headers(), timeout=httpx.Timeout(30.0)) as client:
         response = client.post(url)
     response.raise_for_status()
     return response.json()["session_id"]
@@ -143,7 +144,7 @@ def call_grounded_estimate(payload: dict) -> dict:
     cuelga de /api/v1 como las estimaciones originales."""
     url = f"{settings.backend_url}/estimate/grounded"
     try:
-        with httpx.Client(timeout=httpx.Timeout(120.0)) as client:
+        with httpx.Client(headers=service_headers(), timeout=httpx.Timeout(120.0)) as client:
             response = client.post(url, json=payload)
     except httpx.RequestError as exc:
         raise RuntimeError(f"No se pudo conectar con el servicio: {exc}") from exc
@@ -272,7 +273,7 @@ def call_agent_estimate(payload: dict) -> dict:
     several model calls, so the timeout is much longer than in the other tabs."""
     url = f"{settings.backend_url}/estimate/agent"
     try:
-        with httpx.Client(timeout=httpx.Timeout(AGENT_TIMEOUT_SECONDS)) as client:
+        with httpx.Client(headers=service_headers(), timeout=httpx.Timeout(AGENT_TIMEOUT_SECONDS)) as client:
             response = client.post(url, json=payload)
     except httpx.RequestError as exc:
         raise RuntimeError(f"No se pudo conectar con el servicio: {exc}") from exc
@@ -392,7 +393,7 @@ def _backend_request(method: str, path: str, **kwargs) -> dict:
     RuntimeError with a message ready to show."""
     url = f"{settings.backend_url}{path}"
     try:
-        with httpx.Client(timeout=httpx.Timeout(GRAPH_TIMEOUT_SECONDS)) as client:
+        with httpx.Client(headers=service_headers(), timeout=httpx.Timeout(GRAPH_TIMEOUT_SECONDS)) as client:
             response = client.request(method, url, **kwargs)
     except httpx.RequestError as exc:
         raise RuntimeError(f"No se pudo conectar con el servicio: {exc}") from exc

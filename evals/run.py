@@ -27,6 +27,7 @@ from fastapi.testclient import TestClient
 
 from app.main import app
 from app.schemas import EstimationResult
+from app.service_token import service_headers
 from evals.dataset import GoldenCase, load_dataset
 from evals.metrics import MetricResult, run_all_metrics
 
@@ -115,7 +116,7 @@ def _run_case_in_process(client: TestClient, case: GoldenCase, mode: Mode) -> tu
 
 
 def _run_case_over_http(case: GoldenCase, mode: Mode, base_url: str) -> tuple[dict[str, Any], int]:
-    with httpx.Client(base_url=base_url, timeout=180.0) as client:
+    with httpx.Client(base_url=base_url, headers=service_headers(), timeout=180.0) as client:
         sid = client.post(f"{API_PREFIX}/sessions").json()["session_id"]
         t0 = time.perf_counter()
         response = client.post(_endpoint(sid, mode), data=_form_body(case))

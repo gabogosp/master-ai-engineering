@@ -22,6 +22,7 @@ import httpx
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from app.config import settings  # noqa: E402
+from app.service_token import service_headers  # noqa: E402
 
 # Relativo al repo, no resuelto a absoluto: `source_path` se persiste
 # como identificador estable de dedupe -- si fuera la ruta absoluta del
@@ -37,7 +38,7 @@ def seed(base_url: str, corpus_path: Path) -> int:
     already_present = 0
     failed = 0
 
-    with httpx.Client(base_url=base_url, timeout=60.0) as client:
+    with httpx.Client(base_url=base_url, headers=service_headers(), timeout=60.0) as client:
         for budget in budgets:
             payload = {
                 "source_path": f"{corpus_path.as_posix()}#{budget['budget_id']}",

@@ -1,60 +1,140 @@
-services:
-  redis:
-    # redis-stack trae el módulo RediSearch que redisvl necesita para las
-    # queries de similitud vectorial de la cache semántica -- el redis:7-alpine
-    # vanilla no lo incluye.
-    image: redis/redis-stack-server:7.4.0-v3
-    ports:
-      - "6379:6379"
+# =============================================================================
+# Orquestación completa: un solo comando levanta el sistema entero
+# =============================================================================
+#
+#     cp .env.example .env     # rellena OPENAI_API_KEY y AI_SERVICE_TOKEN
+#     docker compose up --build
+#
+# Topología y frontera de seguridad:
+#
+#     host :8501
+#        │
+#        ▼
+#   business-backend ───────► ai-service ───────► vector-db   (Postgres + pgvector)
+#     (Streamlit)    red        (FastAPI)  red  └─► redis      (cachés CAG)
+#                  interna                interna
+#
+# **business-backend es el ÚNICO servicio con `ports:`.** El servicio IA y las
+# bases de datos no publican nada al host: solo se alcanzan por nombre de servicio
+# dentro de la red de compose. El servicio IA custodia la clave del LLM, así que
+# poner un `ports:` ahí abriría esa clave a cualquiera que llegue a la máquina.
+#
+# Para depurar contra el 8000 o las bases desde el host, usa el override de
+# desarrollo (publica puertos y monta el código):
+#
+#     docker compose -f docker-compose.yml -f docker-compose.dev.yml up
+#
+# Sobre las bases de datos: la vectorial y la relacional del servicio IA son el
+# mismo Postgres (pgvector es una extensión), así que `vector-db` guarda a la vez
+# los embeddings, las sesiones y los checkpoints de los grafos. El cliente
+# Streamlit no tiene datos propios.
 
-  # Postgres 16 con la extensión vector precompilada -- se habilita con
-  # un solo `CREATE EXTENSION` en la primera migración, sin tener que
-  # compilar pgvector a mano sobre la imagen oficial de postgres.
-  postgres:
+services:
+  # ---------------------------------------------------------------------------
+  # Backend de negocio (Streamlit) -- único punto de entrada público
+  # ---------------------------------------------------------------------------
+  business-backend:
+    build: .
+    image: estimador:local
+    # Sin `env_file`: recibe solo lo que necesita. La clave del LLM vive en el
+    # servicio IA y no hay motivo para que el cliente la vea.
+    command:
+      - streamlit
+      - run
+      - streamlit_app.py
+      - --server.port=8501
+      - --server.address=0.0.0.0
+      - --server.headless=true
+      - --browser.gatherUsageStats=false
+    ports:
+      # El puerto del host se puede cambiar sin tocar el fichero:
+      #   BUSINESS_BACKEND_PORT=8600 docker compose up
+      - "${BUSINESS_BACKEND_PORT:-8501}:8501"
+    environment:
+      # El servicio IA se resuelve por NOMBRE DE SERVICIO, nunca por localhost:
+      # dentro de un contenedor, localhost es ese mismo contenedor.
+      BACKEND_URL: http://ai-service:8000
+      AI_SERVICE_TOKEN: ${AI_SERVICE_TOKEN:?define AI_SERVICE_TOKEN en .env (openssl rand -hex 32)}
+      # Esta imagen también es la del servicio IA; aquí no hay esquema que migrar.
+      RUN_MIGRATIONS: "false"
+    depends_on:
+      ai-service:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8501/_stcore/health', timeout=4)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------------------
+  # Servicio IA (FastAPI) -- SIN `ports:` A PROPÓSITO
+  # ---------------------------------------------------------------------------
+  # No añadas `ports:` aquí. Que el 8000 no esté publicado es la propiedad que se
+  # comprueba en docs/deployment-local.md: el servicio solo se alcanza desde dentro
+  # de la red, y además exige X-Service-Token en todo salvo /health.
+  ai-service:
+    build: .
+    image: estimador:local
+    env_file:
+      - .env
+    environment:
+      # Sobrescriben lo que traiga el .env: esos valores son para ejecutar
+      # uvicorn en el host (localhost), no dentro de la red de compose.
+      DATABASE_URL: postgresql+asyncpg://${VECTOR_DB_USER:-estimator}:${VECTOR_DB_PASSWORD:-estimator}@vector-db:5432/${VECTOR_DB_NAME:-estimator}
+      REDIS_URL: redis://redis:6379/0
+      AI_SERVICE_TOKEN: ${AI_SERVICE_TOKEN:?define AI_SERVICE_TOKEN en .env (openssl rand -hex 32)}
+    volumes:
+      # Caché de los modelos de Hugging Face (reranker). Sin volumen, cada vez
+      # que se recrea el contenedor se vuelven a descargar.
+      - hf_cache:/home/appuser/.cache/huggingface
+    depends_on:
+      vector-db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    # Healthcheck definido en el Dockerfile (/health: no llama al LLM ni a la BBDD).
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------------------
+  # Base de datos vectorial y relacional (Postgres 16 + pgvector)
+  # ---------------------------------------------------------------------------
+  vector-db:
     image: pgvector/pgvector:pg16
     environment:
-      POSTGRES_DB: estimator
-      POSTGRES_USER: estimator
-      POSTGRES_PASSWORD: estimator
-    ports:
-      # Puerto de host 5433 (no 5432): ya hay otro Postgres ocupando
-      # 5432 en esta máquina de desarrollo. El 5432 interno (el que
-      # usan DATABASE_URL y los demás servicios de este compose vía la
-      # red interna) no cambia.
-      - "5433:5432"
+      POSTGRES_DB: ${VECTOR_DB_NAME:-estimator}
+      POSTGRES_USER: ${VECTOR_DB_USER:-estimator}
+      POSTGRES_PASSWORD: ${VECTOR_DB_PASSWORD:-estimator}
     volumes:
+      # La clave del volumen NO se renombra: `postgres_data` ya contiene el corpus
+      # ingestado. Renombrarla crearía un volumen vacío y habría que volver a
+      # pagar los embeddings.
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U estimator -d estimator"]
+      test: ["CMD-SHELL", "pg_isready -U ${VECTOR_DB_USER:-estimator} -d ${VECTOR_DB_NAME:-estimator}"]
       interval: 5s
       timeout: 5s
       retries: 10
+    restart: unless-stopped
 
-  # Hasta ahora este repo solo corría con `uv run` directo, nunca se
-  # había containerizado el FastAPI.
-  servicio_ia:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    env_file: .env
-    environment:
-      # Dentro del contenedor, "localhost" no llega al contenedor de
-      # Redis -- hay que resolverlo por el nombre del servicio en la
-      # red que crea Compose. Pisa el REDIS_URL de .env (pensado para
-      # correr fuera de Docker).
-      REDIS_URL: redis://redis:6379/0
-      DATABASE_URL: postgresql+asyncpg://estimator:estimator@postgres:5432/estimator
-      # Los scripts (seed_corpus.py, query_examples.py) le pegan a esta
-      # URL cuando corren dentro de la red de Compose -- "localhost"
-      # ahí sería el contenedor del propio script, no el del servidor.
-      BACKEND_URL: http://servicio_ia:8000
-    ports:
-      - "8000:8000"
-    depends_on:
-      redis:
-        condition: service_started
-      postgres:
-        condition: service_healthy
+  # ---------------------------------------------------------------------------
+  # Redis Stack -- cachés CAG (exacta y semántica)
+  # ---------------------------------------------------------------------------
+  # Tiene que ser Redis Stack y no el Redis normal: la caché semántica usa el
+  # módulo RediSearch, que `redis:7-alpine` no trae.
+  redis:
+    image: redis/redis-stack-server:7.4.0-v3
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
 
 volumes:
   postgres_data:
+  redis_data:
+  hf_cache:

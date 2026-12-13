@@ -12,6 +12,16 @@ from app.main import app
 
 
 @pytest.fixture(autouse=True)
+def _no_service_token_by_default(monkeypatch):
+    """Sin token de servicio salvo que el test lo active. `AI_SERVICE_TOKEN` suele
+    estar en el .env (lo exige Docker) y pydantic lo lee al importar la
+    configuración: sin esto, toda la suite recibiría 401 en cuanto alguien lo
+    defina en su máquina. Los tests de tests/test_service_token.py lo activan
+    explícitamente."""
+    monkeypatch.setattr("app.config.settings.ai_service_token", None)
+
+
+@pytest.fixture(autouse=True)
 def _disable_semantic_cache_by_default():
     """La cache semántica construye su vectorizer haciendo una llamada real
     a embeddings de OpenAI (para detectar la dimensión del modelo) -- con

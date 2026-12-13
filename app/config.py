@@ -10,6 +10,10 @@ class Settings(BaseSettings):
     anthropic_api_key: str | None = None
     app_env: str = "development"
     log_level: str = "DEBUG"
+    # Secreto compartido entre el cliente y el servicio IA (cabecera
+    # X-Service-Token). Vacío o ausente desactiva la comprobación: solo para
+    # desarrollo local y tests. Ver app/service_token.py.
+    ai_service_token: str | None = None
     redis_url: str = "redis://localhost:6379/0"
     database_url: str = "postgresql+asyncpg://estimator:estimator@localhost:5433/estimator"
     cache_ttl_seconds: int = 86400

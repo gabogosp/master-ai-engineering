@@ -28,6 +28,7 @@ from ragas.metrics.collections import (
 )
 
 from app.config import settings
+from app.service_token import service_headers
 
 BACKEND_URL = os.environ.get("BACKEND_URL", "http://localhost:8000")
 ROOT = Path(__file__).resolve().parent.parent
@@ -114,7 +115,7 @@ async def main(runs: int) -> None:
     }
 
     rows = []
-    with httpx.Client() as http:
+    with httpx.Client(headers=service_headers()) as http:
         for case in golden:
             runs_data = []
             for run_number in range(1, runs + 1):

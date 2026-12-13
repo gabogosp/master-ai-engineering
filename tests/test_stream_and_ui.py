@@ -93,6 +93,31 @@ def test_streamlit_initial_render():
         assert at.session_state["session_id"] == FAKE_SESSION_ID
 
 
+def test_streamlit_sends_the_service_token(monkeypatch):
+    """Toda llamada de Streamlit al servicio IA lleva X-Service-Token cuando hay
+    token configurado; si no, el servicio respondería 401 a la interfaz."""
+    monkeypatch.setattr("app.config.settings.ai_service_token", "token-de-prueba")
+    seen: list[str | None] = []
+
+    def factory(*args, **kwargs):
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen.append(request.headers.get("x-service-token"))
+            return _fake_handler(request)
+
+        return _RealClient(transport=httpx.MockTransport(handler), headers=kwargs.get("headers"))
+
+    with patch("httpx.Client", side_effect=factory):
+        at = AppTest.from_file(APP_PATH).run()
+        at.text_area[0].set_value(
+            "El cliente necesita un sistema de tickets de soporte con estados y comentarios internos."
+        )
+        _find_button(at, "Generar estimación").click().run()
+
+    assert not at.exception
+    assert len(seen) >= 2, "la carga de la página y el envío del formulario son dos llamadas"
+    assert set(seen) == {"token-de-prueba"}
+
+
 def test_streamlit_form_submission_shows_full_response():
     """Simula completar el formulario y enviarlo: la respuesta llega de una
     sola vez (bloqueante, estructurada) y las métricas quedan en
