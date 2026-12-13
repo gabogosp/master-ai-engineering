@@ -1,7 +1,22 @@
-.venv/
+# Fuera del contexto de build: lo que no debe entrar en la imagen o solo la
+# hincharía. Un contexto pequeño además acelera el `docker build`.
+
+# Secretos y entorno local (los secretos entran al arrancar, nunca en la imagen)
+.env
+.env.*
+
+# Control de versiones y cachés
 .git/
+.venv/
 __pycache__/
 *.pyc
 .pytest_cache/
-.env
+.ruff_cache/
+
+# No se ejecutan dentro de la imagen
+tests/
+docs/
+*.md
+
+# PDFs sintéticos del stress-test: se regeneran con build_pdfs.py
 evals/stress/fixtures/*.pdf
