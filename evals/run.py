@@ -19,6 +19,7 @@ como JSON para poder diffear entre corridas.
 import argparse
 import json
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
 
@@ -30,10 +31,12 @@ from app.schemas import EstimationResult
 from app.service_token import service_headers
 from evals.dataset import GoldenCase, load_dataset
 from evals.metrics import MetricResult, run_all_metrics
+from evals.report import compare, summarize_run
 
 Mode = Literal["actor", "acb"]
 
 API_PREFIX = "/api/v1"
+REPORTS_DIR = Path(__file__).resolve().parent / "reports"
 
 # Las violaciones de guardrail de input que, para un caso marcado
 # expected_out_of_scope, CUENTAN como el resultado esperado -- un 400 por
@@ -141,6 +144,19 @@ def _format_row(case_id: str, latency_ms: int, metrics: list[MetricResult]) -> s
     return " | ".join(parts)
 
 
+def _latest_report(directory: Path, exclude: Path) -> dict[str, Any] | None:
+    """El informe más reciente de la carpeta, para comparar. Los nombres llevan la
+    fecha al principio, así que el orden alfabético es el cronológico."""
+    candidates = sorted(p for p in directory.glob("*.json") if p != exclude)
+    if not candidates:
+        return None
+    try:
+        data = json.loads(candidates[-1].read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    return data if "summary" in data else None
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mode", choices=("actor", "acb"), default="actor")
@@ -148,7 +164,13 @@ def main() -> int:
     parser.add_argument(
         "--http", default=None, help="Base URL para modo HTTP (ej. http://localhost:8000)"
     )
-    parser.add_argument("--output", type=Path, default=None)
+    parser.add_argument(
+        "--output",
+        type=Path,
+        default=None,
+        help="Dónde guardar el informe. Por defecto: evals/reports/<fecha>-<modo>.json",
+    )
+    parser.add_argument("--no-save", action="store_true", help="No guardar el informe (útil con --limit)")
     args = parser.parse_args()
 
     cases = load_dataset()
@@ -178,6 +200,8 @@ def main() -> int:
             metrics = _evaluate(case, payload)
             print(_format_row(case.id, latency_ms, metrics))
 
+            result = payload["result"]
+            cost_metric = next((m for m in metrics if m.name == "cost_bounds"), None)
             row_passed = all(m.passed for m in metrics)
             if row_passed:
                 pass_count += 1
@@ -186,6 +210,15 @@ def main() -> int:
                     "id": case.id,
                     "latency_ms": latency_ms,
                     "passed": row_passed,
+                    "expected_out_of_scope": case.expected_out_of_scope,
+                    "expected_cost_range_eur": list(case.expected_cost_range_eur) if case.expected_cost_range_eur else None,
+                    "total_cost_eur": result.get("total_cost_eur"),
+                    "total_duration_weeks": result.get("total_duration_weeks"),
+                    "confidence_pct": result.get("confidence_pct"),
+                    # El sistema se abstiene cuando declara el caso fuera de alcance
+                    # (confianza < 30 con el prefijo obligatorio) o un guardrail lo corta.
+                    "abstained": result.get("confidence_pct", 100) < 30,
+                    "within_range": cost_metric.passed if cost_metric else None,
                     "metrics": [m.__dict__ for m in metrics],
                     "result_summary": payload["result"]["summary"][:200],
                     "prompt_version": payload.get("prompt_version"),
@@ -211,20 +244,34 @@ def main() -> int:
     for name, results in metric_totals.items():
         print(f"  {name}: {sum(results)}/{len(results)}")
 
-    if args.output:
-        args.output.write_text(
-            json.dumps(
-                {
-                    "mode": args.mode,
-                    "cases_total": len(cases),
-                    "cases_passing": pass_count,
-                    "rows": rows,
-                },
-                indent=2,
-            ),
-            encoding="utf-8",
-        )
-        print(f"\nReporte escrito en {args.output}")
+    summary = summarize_run(rows)
+    print("\nMétricas agregadas")
+    for key in ("within_range_rate", "mean_absolute_error_eur", "abstention_correct", "mean_latency_ms", "p95_latency_ms"):
+        print(f"  {key}: {summary[key]}")
+
+    output = args.output
+    if output is None and not args.no_save:
+        REPORTS_DIR.mkdir(exist_ok=True)
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        output = REPORTS_DIR / f"{stamp}-{args.mode}.json"
+
+    if output:
+        previous = _latest_report(output.parent, exclude=output)
+        report = {
+            "generated_at": datetime.now(timezone.utc).isoformat(),
+            "mode": args.mode,
+            "target": args.http or "in-process",
+            "summary": summary,
+            "cases_total": len(cases),
+            "cases_passing": pass_count,
+            "rows": rows,
+        }
+        output.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
+        print(f"\nReporte escrito en {output}")
+        if previous is not None:
+            regressions = compare(previous["summary"], summary)
+            for line in regressions:
+                print(f"  REGRESIÓN respecto al informe anterior: {line}")
 
     return 0 if pass_count == len(cases) else 1
 
