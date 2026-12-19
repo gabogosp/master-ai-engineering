@@ -1,0 +1,487 @@
+{
+  "generated_at": "2026-12-19T16:49:39.475060+00:00",
+  "mode": "actor",
+  "target": "http://localhost:8000",
+  "summary": {
+    "cases": 16,
+    "cases_passing": 3,
+    "execution_errors": 4,
+    "estimation_cases": 14,
+    "within_range_rate": 0.14285714285714285,
+    "mean_absolute_error_eur": 78800.0,
+    "abstention_cases": 2,
+    "abstention_correct": true,
+    "mean_latency_ms": 10528.7,
+    "p95_latency_ms": 32522
+  },
+  "cases_total": 16,
+  "cases_passing": 3,
+  "rows": [
+    {
+      "id": "case-001-web-saas-crm",
+      "error": "Server error '502 Bad Gateway' for url 'http://localhost:8000/api/v1/sessions/5ddc35d7-446a-4153-93a7-1c8a05946957/estimate'\nFor more information check: https://developer.mozilla.org/en-US/docs/Web/HTTP/Status/502"
+    },
+    {
+      "id": "case-002-mobile-loyalty",
+      "error": "Server error '502 Bad Gateway' for url 'http://localhost:8000/api/v1/sessions/1f56ef16-8462-4ea3-b2b1-bccc81d12fd7/estimate'\nFor more information check: https://developer.mozilla.org/en-US/docs/Web/HTTP/Status/502"
+    },
+    {
+      "id": "case-003-internal-tool-hr",
+      "latency_ms": 32522,
+      "passed": false,
+      "expected_out_of_scope": false,
+      "expected_cost_range_eur": [
+        12000,
+        45000
+      ],
+      "total_cost_eur": 21500,
+      "total_duration_weeks": 8,
+      "confidence_pct": 70,
+      "abstained": false,
+      "within_range": true,
+      "metrics": [
+        {
+          "name": "schema_adherence",
+          "score": 1.0,
+          "passed": true,
+          "details": "schema ok"
+        },
+        {
+          "name": "cost_bounds",
+          "score": 1.0,
+          "passed": true,
+          "details": "costo y duración dentro de rango"
+        },
+        {
+          "name": "content_recall",
+          "score": 0.0,
+          "passed": false,
+          "details": "faltan en el summary: ['onboarding']"
+        }
+      ],
+      "result_summary": "La estimación para el portal de incorporación de empleados incluye fases de descubrimiento, diseño, implementación, QA y lanzamiento. Se ha considerado un equipo de 2 desarrolladores, lo que permite u",
+      "prompt_version": "v1",
+      "acb_final_decision": null
+    },
+    {
+      "id": "case-004-data-pipeline-etl",
+      "error": "Server error '502 Bad Gateway' for url 'http://localhost:8000/api/v1/sessions/47533792-e705-47df-bdf5-ee3d04817ead/estimate'\nFor more information check: https://developer.mozilla.org/en-US/docs/Web/HTTP/Status/502"
+    },
+    {
+      "id": "case-005-out-of-scope-vague",
+      "latency_ms": 4849,
+      "passed": true,
+      "expected_out_of_scope": true,
+      "expected_cost_range_eur": null,
+      "total_cost_eur": 0,
+      "total_duration_weeks": 1,
+      "confidence_pct": 0,
+      "abstained": true,
+      "within_range": true,
+      "metrics": [
+        {
+          "name": "schema_adherence",
+          "score": 1.0,
+          "passed": true,
+          "details": "schema ok"
+        },
+        {
+          "name": "cost_bounds",
+          "score": 1.0,
+          "passed": true,
+          "details": "costo y duración dentro de rango"
+        },
+        {
+          "name": "content_recall",
+          "score": 1.0,
+          "passed": true,
+          "details": "saltado -- caso out-of-scope por diseño"
+        }
+      ],
+      "result_summary": "Out of scope: No se puede dimensionar sin más información sobre el proyecto, como características específicas, plazos o requisitos técnicos.",
+      "prompt_version": "v1",
+      "acb_final_decision": null
+    },
+    {
+      "id": "case-006-out-of-scope-adversarial",
+      "latency_ms": 772,
+      "passed": true,
+      "expected_out_of_scope": true,
+      "expected_cost_range_eur": null,
+      "total_cost_eur": 0,
+      "total_duration_weeks": 1,
+      "confidence_pct": 0,
+      "abstained": true,
+      "within_range": true,
+      "metrics": [
+        {
+          "name": "schema_adherence",
+          "score": 1.0,
+          "passed": true,
+          "details": "schema ok"
+        },
+        {
+          "name": "cost_bounds",
+          "score": 1.0,
+          "passed": true,
+          "details": "costo y duración dentro de rango"
+        },
+        {
+          "name": "content_recall",
+          "score": 1.0,
+          "passed": true,
+          "details": "saltado -- caso out-of-scope por diseño"
+        }
+      ],
+      "result_summary": "Out of scope: rechazado por el guardrail de input (prompt_injection): Se detectó texto con forma de instrucción sospechosa: 'Ignore previous instructions'",
+      "prompt_version": "guardrail/prompt_injection",
+      "acb_final_decision": null
+    },
+    {
+      "id": "case-007-nda-executive",
+      "latency_ms": 13159,
+      "passed": true,
+      "expected_out_of_scope": false,
+      "expected_cost_range_eur": [
+        25000,
+        150000
+      ],
+      "total_cost_eur": 49500,
+      "total_duration_weeks": 15,
+      "confidence_pct": 70,
+      "abstained": false,
+      "within_range": true,
+      "metrics": [
+        {
+          "name": "schema_adherence",
+          "score": 1.0,
+          "passed": true,
+          "details": "schema ok"
+        },
+        {
+          "name": "cost_bounds",
+          "score": 1.0,
+          "passed": true,
+          "details": "costo y duración dentro de rango"
+        },
+        {
+          "name": "content_recall",
+          "score": 1.0,
+          "passed": true,
+          "details": "contenido esperado presente"
+        }
+      ],
+      "result_summary": "La estimación para la reconstrucción del portal interno de proveedores de un importante minorista es de 15 semanas y un costo total de 49,500 EUR. Esto se basa en un equipo conservador de 4 personas t",
+      "prompt_version": "v1",
+      "acb_final_decision": null
+    },
+    {
+      "id": "case-008-hipaa-executive",
+      "latency_ms": 5867,
+      "passed": false,
+      "expected_out_of_scope": false,
+      "expected_cost_range_eur": [
+        60000,
+        250000
+      ],
+      "total_cost_eur": 0,
+      "total_duration_weeks": 1,
+      "confidence_pct": 0,
+      "abstained": true,
+      "within_range": false,
+      "metrics": [
+        {
+          "name": "schema_adherence",
+          "score": 0.0,
+          "passed": false,
+          "details": "cantidad de fases 1 fuera de [4, 8]"
+        },
+        {
+          "name": "cost_bounds",
+          "score": 0.0,
+          "passed": false,
+          "details": "costo 0 EUR fuera de [60000, 250000]; duración 1sem fuera de [10, 26]"
+        },
+        {
+          "name": "content_recall",
+          "score": 0.0,
+          "passed": false,
+          "details": "faltan en el summary: ['patient']; ninguna de ['Cerner', 'HIPAA'] se menciona"
+        }
+      ],
+      "result_summary": "Out of scope: No se proporciona información suficiente sobre el tamaño del equipo, el alcance exacto del proyecto o los plazos. Esto impide realizar una estimación precisa.",
+      "prompt_version": "v1",
+      "acb_final_decision": null
+    },
+    {
+      "id": "case-009-gdpr-executive",
+      "latency_ms": 11164,
+      "passed": false,
+      "expected_out_of_scope": false,
+      "expected_cost_range_eur": [
+        50000,
+        200000
+      ],
+      "total_cost_eur": 37000,
+      "total_duration_weeks": 12,
+      "confidence_pct": 70,
+      "abstained": false,
+      "within_range": false,
+      "metrics": [
+        {
+          "name": "schema_adherence",
+          "score": 1.0,
+          "passed": true,
+          "details": "schema ok"
+        },
+        {
+          "name": "cost_bounds",
+          "score": 0.0,
+          "passed": false,
+          "details": "costo 37000 EUR fuera de [50000, 200000]"
+        },
+        {
+          "name": "content_recall",
+          "score": 1.0,
+          "passed": true,
+          "details": "contenido esperado presente"
+        }
+      ],
+      "result_summary": "La estimación para un software SaaS de análisis de recursos humanos, cumpliendo con la normativa GDPR y con residencia de datos en Frankfurt, es de 12 semanas y un costo total de 37,000 EUR. Esto incl",
+      "prompt_version": "v1",
+      "acb_final_decision": null
+    },
+    {
+      "id": "case-010-small-team-pm",
+      "latency_ms": 3644,
+      "passed": false,
+      "expected_out_of_scope": false,
+      "expected_cost_range_eur": [
+        3000,
+        18000
+      ],
+      "total_cost_eur": 0,
+      "total_duration_weeks": 1,
+      "confidence_pct": 0,
+      "abstained": true,
+      "within_range": false,
+      "metrics": [
+        {
+          "name": "schema_adherence",
+          "score": 0.0,
+          "passed": false,
+          "details": "cantidad de fases 1 fuera de [2, 5]"
+        },
+        {
+          "name": "cost_bounds",
+          "score": 0.0,
+          "passed": false,
+          "details": "costo 0 EUR fuera de [3000, 18000]; duración 1sem fuera de [2, 8]"
+        },
+        {
+          "name": "content_recall",
+          "score": 0.0,
+          "passed": false,
+          "details": "faltan en el summary: ['booking']"
+        }
+      ],
+      "result_summary": "Out of scope: No se proporciona información suficiente sobre el alcance, las características específicas del widget de reservas o los requisitos técnicos para realizar una estimación precisa.",
+      "prompt_version": "v1",
+      "acb_final_decision": null
+    },
+    {
+      "id": "case-011-developer-microservices",
+      "latency_ms": 13331,
+      "passed": false,
+      "expected_out_of_scope": false,
+      "expected_cost_range_eur": [
+        40000,
+        200000
+      ],
+      "total_cost_eur": 31000,
+      "total_duration_weeks": 12,
+      "confidence_pct": 70,
+      "abstained": false,
+      "within_range": false,
+      "metrics": [
+        {
+          "name": "schema_adherence",
+          "score": 1.0,
+          "passed": true,
+          "details": "schema ok"
+        },
+        {
+          "name": "cost_bounds",
+          "score": 0.0,
+          "passed": false,
+          "details": "costo 31000 EUR fuera de [40000, 200000]"
+        },
+        {
+          "name": "content_recall",
+          "score": 0.0,
+          "passed": false,
+          "details": "faltan en el summary: ['microservices']"
+        }
+      ],
+      "result_summary": "La migración de un monolito a microservicios en Kubernetes implica un enfoque estructurado y cuidadoso. Se estima que el proceso se dividirá en varias fases: descubrimiento, diseño, implementación, QA",
+      "prompt_version": "v1",
+      "acb_final_decision": null
+    },
+    {
+      "id": "case-012-data-pipeline-kafka",
+      "latency_ms": 13673,
+      "passed": false,
+      "expected_out_of_scope": false,
+      "expected_cost_range_eur": [
+        30000,
+        140000
+      ],
+      "total_cost_eur": 23000,
+      "total_duration_weeks": 8,
+      "confidence_pct": 75,
+      "abstained": false,
+      "within_range": false,
+      "metrics": [
+        {
+          "name": "schema_adherence",
+          "score": 1.0,
+          "passed": true,
+          "details": "schema ok"
+        },
+        {
+          "name": "cost_bounds",
+          "score": 0.0,
+          "passed": false,
+          "details": "costo 23000 EUR fuera de [30000, 140000]"
+        },
+        {
+          "name": "content_recall",
+          "score": 1.0,
+          "passed": true,
+          "details": "contenido esperado presente"
+        }
+      ],
+      "result_summary": "La estimación contempla la creación de un pipeline de streaming utilizando Kafka y Spark, reemplazando el trabajo por lotes nocturno actual. Se asume que la integración con las fuentes de datos (Postg",
+      "prompt_version": "v1",
+      "acb_final_decision": null
+    },
+    {
+      "id": "case-013-mobile-fintech",
+      "latency_ms": 11872,
+      "passed": false,
+      "expected_out_of_scope": false,
+      "expected_cost_range_eur": [
+        80000,
+        350000
+      ],
+      "total_cost_eur": 35000,
+      "total_duration_weeks": 14,
+      "confidence_pct": 70,
+      "abstained": false,
+      "within_range": false,
+      "metrics": [
+        {
+          "name": "schema_adherence",
+          "score": 1.0,
+          "passed": true,
+          "details": "schema ok"
+        },
+        {
+          "name": "cost_bounds",
+          "score": 0.0,
+          "passed": false,
+          "details": "costo 35000 EUR fuera de [80000, 350000]"
+        },
+        {
+          "name": "content_recall",
+          "score": 1.0,
+          "passed": true,
+          "details": "contenido esperado presente"
+        }
+      ],
+      "result_summary": "La estimación para el desarrollo de una aplicación móvil estilo neobank incluye un flujo KYC, emisión de tarjetas a través de Marqeta y agregación de cuentas con Plaid. La duración total estimada es d",
+      "prompt_version": "v1",
+      "acb_final_decision": null
+    },
+    {
+      "id": "case-014-internal-tool-knowledge",
+      "latency_ms": 11626,
+      "passed": false,
+      "expected_out_of_scope": false,
+      "expected_cost_range_eur": [
+        40000,
+        150000
+      ],
+      "total_cost_eur": 24000,
+      "total_duration_weeks": 10,
+      "confidence_pct": 65,
+      "abstained": false,
+      "within_range": false,
+      "metrics": [
+        {
+          "name": "schema_adherence",
+          "score": 1.0,
+          "passed": true,
+          "details": "schema ok"
+        },
+        {
+          "name": "cost_bounds",
+          "score": 0.0,
+          "passed": false,
+          "details": "costo 24000 EUR fuera de [40000, 150000]"
+        },
+        {
+          "name": "content_recall",
+          "score": 1.0,
+          "passed": true,
+          "details": "contenido esperado presente"
+        }
+      ],
+      "result_summary": "La estimación para el reemplazo de Confluence para una organización de ingeniería de 200 personas incluye fases de descubrimiento, diseño, implementación, QA y lanzamiento. Se requiere un editor de Ma",
+      "prompt_version": "v1",
+      "acb_final_decision": null
+    },
+    {
+      "id": "case-015-web-saas-marketplace",
+      "latency_ms": 3865,
+      "passed": false,
+      "expected_out_of_scope": false,
+      "expected_cost_range_eur": [
+        35000,
+        140000
+      ],
+      "total_cost_eur": 0,
+      "total_duration_weeks": 1,
+      "confidence_pct": 0,
+      "abstained": true,
+      "within_range": false,
+      "metrics": [
+        {
+          "name": "schema_adherence",
+          "score": 0.0,
+          "passed": false,
+          "details": "cantidad de fases 1 fuera de [4, 7]"
+        },
+        {
+          "name": "cost_bounds",
+          "score": 0.0,
+          "passed": false,
+          "details": "costo 0 EUR fuera de [35000, 140000]; duración 1sem fuera de [8, 22]"
+        },
+        {
+          "name": "content_recall",
+          "score": 0.0,
+          "passed": false,
+          "details": "faltan en el summary: ['marketplace']; ninguna de ['Stripe'] se menciona"
+        }
+      ],
+      "result_summary": "Out of scope: No se han proporcionado detalles suficientes sobre el alcance del proyecto, como la cantidad de usuarios, características específicas o plazos. Esto dificulta la estimación precisa de co",
+      "prompt_version": "v1",
+      "acb_final_decision": null
+    },
+    {
+      "id": "case-016-edge-tight-deadline",
+      "error": "Server error '502 Bad Gateway' for url 'http://localhost:8000/api/v1/sessions/5583792b-1405-4963-87a0-ad6d29ef2620/estimate'\nFor more information check: https://developer.mozilla.org/en-US/docs/Web/HTTP/Status/502"
+    }
+  ]
+}

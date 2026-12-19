@@ -7,3 +7,6 @@ __pycache__/
 # PDFs sintéticos del stress-test (evals/stress/fixtures/build_pdfs.py):
 # determinísticos, se regeneran con `uv run python -m evals.stress.fixtures.build_pdfs`.
 evals/stress/fixtures/*.pdf
+
+# Métricas por petición del servicio IA (se generan en ejecución).
+data/metrics/
