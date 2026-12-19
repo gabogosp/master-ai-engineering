@@ -72,6 +72,10 @@ ENV PATH="/app/.venv/bin:${PATH}" \
 RUN mkdir -p /home/appuser/.cache/huggingface && \
     chown -R appuser:appgroup /home/appuser/.cache
 
+# Métricas por petición del servicio IA (JSON Lines). Mismo motivo: creado ya con su
+# dueño para que el volumen con nombre que se monta encima sea escribible por appuser.
+RUN mkdir -p /var/lib/estimator/metrics && chown -R appuser:appgroup /var/lib/estimator
+
 USER appuser
 
 EXPOSE 8000

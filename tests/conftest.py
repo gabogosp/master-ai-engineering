@@ -22,6 +22,13 @@ def _no_service_token_by_default(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _metrics_to_tmp(monkeypatch, tmp_path):
+    """Las métricas por petición se escriben en un fichero: que los tests no
+    ensucien el del desarrollador ni se contaminen entre sí."""
+    monkeypatch.setattr("app.config.settings.metrics_log_path", str(tmp_path / "requests.jsonl"))
+
+
+@pytest.fixture(autouse=True)
 def _disable_semantic_cache_by_default():
     """La cache semántica construye su vectorizer haciendo una llamada real
     a embeddings de OpenAI (para detectar la dimensión del modelo) -- con

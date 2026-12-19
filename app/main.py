@@ -11,7 +11,8 @@ from app.graph.runtime import lifespan
 from app.grounded_estimation.router import router as grounded_estimation_router
 from app.logging_config import configure_logging
 from app.multiagent.router import router as multiagent_router
-from app.routers import estimations, sessions
+from app.observability import RequestMetricsMiddleware
+from app.routers import estimations, metrics, sessions
 from app.service_token import ServiceTokenMiddleware, ensure_token_configured
 
 # Las librerías de terceros (uvicorn, httpx...) siguen en logging estándar,
@@ -31,12 +32,16 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+# El orden importa: el último que se añade es el más externo. Las métricas van
+# dentro del token, así una petición rechazada con 401 no cuenta como estimación.
+app.add_middleware(RequestMetricsMiddleware)
 # Protege toda la aplicación, no ruta por ruta (ver app/service_token.py).
 app.add_middleware(ServiceTokenMiddleware)
 ensure_token_configured()
 
 app.include_router(estimations.router, prefix="/api/v1")
 app.include_router(sessions.router, prefix="/api/v1")
+app.include_router(metrics.router)
 app.include_router(embeddings_router)
 app.include_router(grounded_estimation_router)
 app.include_router(agent_router)

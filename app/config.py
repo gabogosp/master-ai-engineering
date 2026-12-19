@@ -18,6 +18,9 @@ class Settings(BaseSettings):
     # peticiones sin autenticar. La imagen de Docker la activa; en local queda
     # desactivada para poder usar `uv run uvicorn` sin configuración.
     require_service_token: bool = False
+    # Dónde se anotan las métricas por petición (JSON Lines). En Docker apunta a un
+    # volumen para que sobrevivan a un reinicio. Ver app/metrics_store.py.
+    metrics_log_path: str = "data/metrics/requests.jsonl"
     redis_url: str = "redis://localhost:6379/0"
     database_url: str = "postgresql+asyncpg://estimator:estimator@localhost:5433/estimator"
     cache_ttl_seconds: int = 86400

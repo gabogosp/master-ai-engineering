@@ -9,6 +9,7 @@ from litellm import Router
 from pydantic import BaseModel
 
 from app.config import settings
+from app.observability import record_llm_usage
 from app.services.cache import ExactMatchCache, build_cache_key
 
 T = TypeVar("T", bound=BaseModel)
@@ -215,6 +216,7 @@ async def _call_llm(messages: list[dict], cache_key: str, call_logger) -> LLMRes
     cached = await _cache.get(cache_key)
     if cached is not None:
         call_logger.info("llm_cache_hit")
+        record_llm_usage(prompt_tokens=0, completion_tokens=0, cost_usd=0.0, cached=True)
         return LLMResult(**{**cached, "latency_ms": 0.0, "cost_usd": 0.0})
 
     router = _get_router()
@@ -270,6 +272,10 @@ async def _call_llm(messages: list[dict], cache_key: str, call_logger) -> LLMRes
         latency_ms=latency_ms,
         cost_usd=result.cost_usd,
     )
+    record_llm_usage(
+        prompt_tokens=result.input_tokens, completion_tokens=result.output_tokens,
+        cost_usd=result.cost_usd, cached=False, model=result.model,
+    )
     await _cache.set(cache_key, asdict(result))
     return result
 
@@ -323,6 +329,7 @@ async def _call_structured(
     cached = await _cache.get(cache_key)
     if cached is not None:
         call_logger.info("llm_cache_hit", structured=True)
+        record_llm_usage(prompt_tokens=0, completion_tokens=0, cost_usd=0.0, cached=True)
         return StructuredLLMResult(
             result=response_model.model_validate(cached["result"]),
             model=cached["model"],
@@ -396,6 +403,10 @@ async def _call_structured(
         latency_ms=latency_ms,
         cost_usd=result.cost_usd,
         structured=True,
+    )
+    record_llm_usage(
+        prompt_tokens=result.input_tokens, completion_tokens=result.output_tokens,
+        cost_usd=result.cost_usd, cached=False, model=result.model,
     )
     await _cache.set(
         cache_key,

@@ -57,6 +57,10 @@ services:
       AI_SERVICE_TOKEN: ${AI_SERVICE_TOKEN:?define AI_SERVICE_TOKEN en .env (openssl rand -hex 32)}
       # Esta imagen también es la del servicio IA; aquí no hay esquema que migrar.
       RUN_MIGRATIONS: "false"
+    volumes:
+      # Los informes del conjunto de referencia se generan en el host (evals/run.py);
+      # montarlos en solo lectura permite verlos en el panel sin reconstruir la imagen.
+      - ./evals/reports:/app/evals/reports:ro
     depends_on:
       ai-service:
         condition: service_healthy
@@ -85,7 +89,10 @@ services:
       DATABASE_URL: postgresql+asyncpg://${VECTOR_DB_USER:-estimator}:${VECTOR_DB_PASSWORD:-estimator}@vector-db:5432/${VECTOR_DB_NAME:-estimator}
       REDIS_URL: redis://redis:6379/0
       AI_SERVICE_TOKEN: ${AI_SERVICE_TOKEN:?define AI_SERVICE_TOKEN en .env (openssl rand -hex 32)}
+      METRICS_LOG_PATH: /var/lib/estimator/metrics/requests.jsonl
     volumes:
+      # Métricas por petición: sin volumen se perderían al recrear el contenedor.
+      - metrics_data:/var/lib/estimator/metrics
       # Caché de los modelos de Hugging Face (reranker). Sin volumen, cada vez
       # que se recrea el contenedor se vuelven a descargar.
       - hf_cache:/home/appuser/.cache/huggingface
@@ -138,3 +145,4 @@ volumes:
   postgres_data:
   redis_data:
   hf_cache:
+  metrics_data:
