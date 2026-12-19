@@ -54,6 +54,7 @@ Las variables se leen del archivo `.env`. Cualquier variable que falte usa su va
 | `BACKEND_URL` | URL del servicio IA que consume el cliente Streamlit | `http://localhost:8000` |
 | `AI_SERVICE_TOKEN` | Secreto compartido cliente → servicio IA (cabecera `X-Service-Token`). Vacío desactiva la comprobación (solo desarrollo local); Docker lo exige | sin valor |
 | `REQUIRE_SERVICE_TOKEN` | Si es `true`, el servicio se niega a arrancar sin `AI_SERVICE_TOKEN`. La imagen de Docker la activa; en local queda desactivada | `false` |
+| `METRICS_LOG_PATH` | Fichero (JSON Lines) donde se anotan latencia, tokens, coste y estado de cada estimación; lo lee la pestaña Monitor. En Docker apunta al volumen `metrics_data` | `data/metrics/requests.jsonl` |
 | `BUSINESS_BACKEND_PORT` | Puerto del host donde Docker publica el cliente Streamlit | `8501` |
 | `MAX_CONVERSATION_TURNS` | Ventana deslizante del historial conversacional | `6` |
 | `MAX_ATTACHMENT_CHARS` | Tope duro de caracteres por adjunto extraído | `60000` |
@@ -388,7 +389,7 @@ uv run python -m evals.run --mode actor --http http://localhost:8000  # contra u
 
 El dataset cubre deliberadamente los bordes: casos out-of-scope (vago y adversarial/prompt-injection — un 400 del guardrail de input cuenta como el resultado esperado), los tres tiers no-default, y un caso de deadline ajustado. Una corrida contra la API real (`--mode actor`, sin filtrar) deja hoy **5/16 casos pasando las tres métricas** — el framework está cumpliendo su propósito: producir una baseline cuantitativa del CAG antes de comparar contra otras arquitecturas (ver "Stress-test del CAG" más abajo). La mayoría de los fallos son el mismo bug de aritmética de Instructor ya documentado (4-5 casos agotan los reintentos), y el resto son casos límite de calibración de costo/duración y de recall de contenido — señal real, no ruido del framework.
 
-Un README específico de evals no existe a propósito: todo el diseño vive en los docstrings de `evals/dataset.py`, `evals/metrics.py` y `evals/run.py`.
+Cada ejecución se guarda en `evals/reports/` con sus métricas agregadas (tasa de acierto, error medio, abstención, latencia media y p95) y se compara con el informe anterior. Cómo lanzarla y cómo leer el panel de monitorización: [docs/evaluation.md](docs/evaluation.md). El diseño de cada pieza vive en los docstrings de `evals/dataset.py`, `evals/metrics.py`, `evals/report.py` y `evals/run.py`.
 
 ### Stress-test del CAG (`evals/stress/`)
 
@@ -624,6 +625,8 @@ master-ai-engineering/
 │   ├── test_embedding_router.py   # POST /embeddings/ingest + POST /search: 200/409/422/500 (embedder y sesión de base mockeados)
 │   ├── test_stream_and_ui.py    # Streamlit vía AppTest (mock de httpx), incluido el envío del token
 │   ├── test_service_token.py    # Token de servicio: middleware, rutas exentas, ninguna ruta sin proteger, cabecera del cliente
+│   ├── test_request_metrics.py  # Métricas por petición: tokens, coste, estado, sin contenido; resumen y p95
+│   ├── test_eval_report.py      # Agregación del informe de evaluación y detección de regresiones
 │   └── prompts/
 │       ├── test_estimation_v1.py
 │       ├── test_estimation_v2.py
@@ -632,6 +635,8 @@ master-ai-engineering/
 │   ├── main.py                  # App FastAPI + logging + endpoint /health
 │   ├── config.py                # Configuración desde .env
 │   ├── service_token.py         # Middleware del token de servicio (X-Service-Token) y cabecera de los clientes
+│   ├── observability.py         # Middleware de métricas por petición (latencia, tokens, coste, estado)
+│   ├── metrics_store.py         # Registro JSON Lines de esas métricas y su resumen (media, p95, tasa de error)
 │   ├── schemas.py                # EstimationRequest/Response, EstimationResult, Phase, CriticFeedback, BossTrace, enums
 │   ├── sessions.py                # ProjectMetadata, ConversationHistory (anclas+resumen), SessionStore
 │   ├── tier_resolver.py           # Tier dinámico de audiencia (cadena de reglas)
