@@ -52,6 +52,9 @@ Las variables se leen del archivo `.env`. Cualquier variable que falte usa su va
 | `REDIS_URL` | Conexión a Redis (cache exact-match y semántica) | `redis://localhost:6379/0` |
 | `CACHE_TTL_SECONDS` | TTL de las entradas en cache exact-match | `86400` (24h) |
 | `BACKEND_URL` | URL del servicio IA que consume el cliente Streamlit | `http://localhost:8000` |
+| `AI_SERVICE_TOKEN` | Secreto compartido cliente → servicio IA (cabecera `X-Service-Token`). Vacío desactiva la comprobación (solo desarrollo local); Docker lo exige | sin valor |
+| `REQUIRE_SERVICE_TOKEN` | Si es `true`, el servicio se niega a arrancar sin `AI_SERVICE_TOKEN`. La imagen de Docker la activa; en local queda desactivada | `false` |
+| `BUSINESS_BACKEND_PORT` | Puerto del host donde Docker publica el cliente Streamlit | `8501` |
 | `MAX_CONVERSATION_TURNS` | Ventana deslizante del historial conversacional | `6` |
 | `MAX_ATTACHMENT_CHARS` | Tope duro de caracteres por adjunto extraído | `60000` |
 | `EMBEDDING_MODEL` | Modelo de embeddings para la cache semántica | `text-embedding-3-small` |
@@ -80,10 +83,10 @@ El archivo `.env` contiene secretos y está en el `.gitignore`. No lo subas al r
 
 Se necesitan **tres procesos** corriendo en paralelo (en desarrollo, en terminales separadas):
 
-**1. Redis Stack** (cache exact-match + cache semántica):
+**1. Redis Stack y Postgres** (cachés y pgvector). Con el override de desarrollo se publican en `localhost:6379` y `localhost:5433`:
 
 ```bash
-docker compose up -d redis
+docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d redis vector-db
 ```
 
 Usa `redis/redis-stack-server`, no el `redis:7-alpine` vanilla — la cache semántica necesita el módulo RediSearch que solo trae la imagen Stack.
@@ -96,7 +99,9 @@ uv run uvicorn app.main:app --reload
 
 La documentación interactiva (Swagger) queda en http://localhost:8000/docs.
 
-Alternativa containerizada: `docker compose up -d` levanta Redis **y** el servicio IA (`servicio_ia` en `docker-compose.yml`) en un solo paso, sin necesidad de `uv run` en el host. Útil sobre todo para correr `scripts/compare.py` dentro del contenedor (ver sección "Embedding pipeline").
+Si `AI_SERVICE_TOKEN` está definido en `.env`, el servicio exige la cabecera `X-Service-Token` en todo salvo `/health` y `/docs`. Streamlit y los scripts la envían solos; los ejemplos de `curl` de este documento la omiten, así que con el token activo hay que añadir `-H "X-Service-Token: $AI_SERVICE_TOKEN"`.
+
+**Alternativa containerizada (recomendada para reproducir el sistema):** `docker compose up --build` levanta el cliente, el servicio IA, Postgres/pgvector y Redis en un solo paso, con el servicio IA accesible solo desde la red interna. Ver [docs/deployment-local.md](docs/deployment-local.md), que incluye las cinco comprobaciones y `scripts/verify_compose.sh`.
 
 **3. Cliente web (Streamlit)** — es un cliente HTTP real del servicio IA (necesita el paso anterior corriendo):
 
@@ -445,15 +450,14 @@ Los dos también se pueden probar desde `/docs` (Swagger UI).
 
 **`scripts/query_examples.py`**: ejercita `POST /search` con cinco queries elegidas para mirar el corpus desde ángulos distintos (match directo, reformulación semántica, dominio ajeno, consulta ambigua, consulta muy específica) e imprime el top-5 de cada una. Reemplaza a `compare.py` de la etapa anterior del pipeline (que medía similitud entre dos textos sueltos, sin tocar la base). La salida de una corrida real contra el corpus completo queda en `output_examples.txt`.
 
-Los dos scripts hablan por HTTP con el servicio, así que primero tiene que estar corriendo y con las migraciones aplicadas (ver "Persistencia en pgvector"):
+Los dos scripts hablan por HTTP con el servicio, así que primero tiene que estar corriendo y con las migraciones aplicadas (ver "Persistencia en pgvector"). En Docker las aplica el entrypoint al arrancar:
 
 **Dentro del contenedor:**
 
 ```bash
-docker compose up -d
-docker compose run --rm servicio_ia alembic upgrade head
-docker compose run --rm servicio_ia python scripts/seed_corpus.py
-docker compose run --rm servicio_ia python scripts/query_examples.py
+docker compose up -d --wait
+docker compose exec ai-service python scripts/seed_corpus.py
+docker compose exec ai-service python scripts/query_examples.py
 ```
 
 **Fuera del contenedor** (con `.env` cargado y `DATABASE_URL` apuntando al Postgres mapeado al host):
@@ -466,7 +470,7 @@ uv run python scripts/query_examples.py --base-url http://localhost:8000
 
 ## Persistencia en pgvector
 
-El pipeline de embeddings persiste cada presupuesto ingestado en Postgres (`pgvector/pgvector:pg16`, servicio `postgres` en `docker-compose.yml`), con un esquema relacional gestionado por Alembic (`alembic/versions/0001_initial_schema.py`).
+El pipeline de embeddings persiste cada presupuesto ingestado en Postgres (`pgvector/pgvector:pg16`, servicio `vector-db` en `docker-compose.yml`), con un esquema relacional gestionado por Alembic (`alembic/versions/0001_initial_schema.py`).
 
 **Dos tablas (`documents` + `chunks`), no una.** Un presupuesto produce N chunks; una sola tabla repetiría la metadata del documento padre en cada fila de chunk, perdiendo integridad referencial. Con `chunks.document_id → documents.id` y `ON DELETE CASCADE`, borrar un documento borra automáticamente todos sus chunks -- lo garantiza la base, no el código de aplicación.
 
@@ -562,8 +566,12 @@ El diseño, los umbrales de la pausa, los resultados y las limitaciones están e
 ```
 master-ai-engineering/
 ├── streamlit_app.py             # Cliente web (6 pestañas: formulario, conversación, estimación con fuentes, agente, grafo y agentes con revisión humana; todas bloqueantes)
-├── Dockerfile                    # Imagen del servicio "servicio_ia" (antes solo corría con uv run)
-├── docker-compose.yml           # Redis Stack + Postgres/pgvector + servicio_ia
+├── Dockerfile                    # Imagen del proyecto, en dos etapas y sin root (servicio IA y cliente comparten imagen)
+├── docker-entrypoint.sh          # Aplica las migraciones y ejecuta el comando (exec)
+├── docker-compose.yml           # Cliente (único puerto público) + servicio IA + Postgres/pgvector + Redis Stack
+├── docker-compose.dev.yml       # Override de desarrollo: puertos de depuración, código montado, recarga
+├── .env.example                  # Plantilla de variables, sin valores reales
+├── docs/deployment-local.md      # Arranque con Docker y las 5 comprobaciones
 ├── alembic.ini
 ├── alembic/
 │   ├── env.py                    # Lee DATABASE_URL del entorno, registra el tipo `vector` para autogenerate
@@ -576,6 +584,7 @@ master-ai-engineering/
 │   ├── query_examples.py          # Ejercita POST /search con 5 queries representativas del corpus
 │   ├── run_agent.py               # Ejecuta el agente de estimación sobre una transcripción e imprime su traza
 │   ├── run_graph.py               # Ejecuta el grafo de estimación y escribe su traza local (árbol de spans)
+│   ├── verify_compose.sh          # Las 5 comprobaciones del despliegue con Docker (puertos, token, estimación, persistencia)
 │   └── run_multiagent.py          # Ejecuta el flujo multiagente hasta la pausa, lo reanuda desde el checkpoint y escribe la traza
 ├── evals/
 │   ├── dataset.py                # GoldenCase + load_dataset()
@@ -613,7 +622,8 @@ master-ai-engineering/
 │   ├── test_embedding_chunker.py  # JSONStructuralChunker: 1 chunk por componente, contexto del padre
 │   ├── test_embedding_embedder.py # OpenAIEmbedder con cliente mockeado: batching, orden, reintentos
 │   ├── test_embedding_router.py   # POST /embeddings/ingest + POST /search: 200/409/422/500 (embedder y sesión de base mockeados)
-│   ├── test_stream_and_ui.py    # Streamlit vía AppTest (mock de httpx)
+│   ├── test_stream_and_ui.py    # Streamlit vía AppTest (mock de httpx), incluido el envío del token
+│   ├── test_service_token.py    # Token de servicio: middleware, rutas exentas, ninguna ruta sin proteger, cabecera del cliente
 │   └── prompts/
 │       ├── test_estimation_v1.py
 │       ├── test_estimation_v2.py
@@ -621,6 +631,7 @@ master-ai-engineering/
 ├── app/
 │   ├── main.py                  # App FastAPI + logging + endpoint /health
 │   ├── config.py                # Configuración desde .env
+│   ├── service_token.py         # Middleware del token de servicio (X-Service-Token) y cabecera de los clientes
 │   ├── schemas.py                # EstimationRequest/Response, EstimationResult, Phase, CriticFeedback, BossTrace, enums
 │   ├── sessions.py                # ProjectMetadata, ConversationHistory (anclas+resumen), SessionStore
 │   ├── tier_resolver.py           # Tier dinámico de audiencia (cadena de reglas)

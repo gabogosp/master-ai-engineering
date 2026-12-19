@@ -12,6 +12,7 @@ from app.grounded_estimation.router import router as grounded_estimation_router
 from app.logging_config import configure_logging
 from app.multiagent.router import router as multiagent_router
 from app.routers import estimations, sessions
+from app.service_token import ServiceTokenMiddleware, ensure_token_configured
 
 # Las librerías de terceros (uvicorn, httpx...) siguen en logging estándar,
 # limitadas a WARNING porque en DEBUG pueden imprimir mucho, incluido el
@@ -29,6 +30,10 @@ app = FastAPI(
     version="0.1.0",
     lifespan=lifespan,
 )
+
+# Protege toda la aplicación, no ruta por ruta (ver app/service_token.py).
+app.add_middleware(ServiceTokenMiddleware)
+ensure_token_configured()
 
 app.include_router(estimations.router, prefix="/api/v1")
 app.include_router(sessions.router, prefix="/api/v1")

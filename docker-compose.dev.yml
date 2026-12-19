@@ -1,0 +1,37 @@
+# =============================================================================
+# Override de desarrollo -- NO es la configuración que va a producción
+# =============================================================================
+#
+#     docker compose -f docker-compose.yml -f docker-compose.dev.yml up
+#
+# El compose estricto no publica puertos de depuración ni monta el código. Este
+# fichero añade, solo para trabajar en local:
+#
+#   - el servicio IA en localhost:8000 (y /docs)
+#   - Postgres en localhost:5433 y Redis en localhost:6379
+#   - el código montado desde el host, con recarga automática
+#
+# Publica cosas que en producción serían un agujero: úsalo solo en tu máquina.
+
+services:
+  business-backend:
+    volumes:
+      - ./streamlit_app.py:/app/streamlit_app.py:ro
+      - ./app:/app/app:ro
+
+  ai-service:
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./app:/app/app:ro
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload", "--reload-dir", "/app/app"]
+
+  vector-db:
+    ports:
+      # 5433 y no 5432: es habitual tener ya un Postgres local ocupando el 5432
+      # y acabar conectándose a la base equivocada.
+      - "5433:5432"
+
+  redis:
+    ports:
+      - "6379:6379"

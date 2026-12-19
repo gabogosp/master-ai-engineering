@@ -15,6 +15,7 @@ import structlog
 
 from app.grounded_estimation.citations import verify_citations
 from app.grounded_estimation.schemas import CitationReport, Estimate
+from app.service_token import service_headers
 
 BACKEND_URL = os.environ.get("BACKEND_URL", "http://localhost:8000")
 QUERY = "Real-time payment gateway with fraud detection and settlement reconciliation with the acquirer"
@@ -40,6 +41,7 @@ def main() -> None:
     response = httpx.post(
         f"{BACKEND_URL}/estimate/grounded",
         json={"query": QUERY, "k": 5, "search_mode": "hybrid"},
+        headers=service_headers(),
         timeout=120,
     )
     response.raise_for_status()

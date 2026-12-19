@@ -22,6 +22,7 @@ import httpx
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from app.config import settings  # noqa: E402
+from app.service_token import service_headers  # noqa: E402
 
 QUERIES = [
     "REST API development with JWT authentication for financial sector",
@@ -55,7 +56,7 @@ def main() -> int:
     parser.add_argument("--base-url", default=settings.backend_url)
     args = parser.parse_args()
 
-    with httpx.Client(base_url=args.base_url, timeout=30.0) as client:
+    with httpx.Client(base_url=args.base_url, headers=service_headers(), timeout=30.0) as client:
         for query in QUERIES:
             run_query(client, query)
 

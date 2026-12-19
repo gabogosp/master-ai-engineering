@@ -21,6 +21,8 @@ from pathlib import Path
 
 import httpx
 
+from app.service_token import service_headers
+
 BACKEND_URL = os.environ.get("BACKEND_URL", "http://localhost:8000")
 
 # Las consultas y los budget_id relevantes (anotados a mano contra los 15
@@ -84,7 +86,7 @@ def _reciprocal_rank(results: list[dict], relevant_budget_ids: set[str]) -> floa
 
 
 def main() -> None:
-    with httpx.Client() as client:
+    with httpx.Client(headers=service_headers()) as client:
         _warm_up_reranker(client)
 
         summary: dict[str, list[float]] = {}
