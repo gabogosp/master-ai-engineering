@@ -31,6 +31,9 @@ FAKE_RESPONSE_BODY = {
     "created_at": "2026-09-27T00:00:00Z",
 }
 
+EMPTY_METRICS_SUMMARY = {"requests": 0, "errors": 0, "error_rate": None, "latency_ms": None, "cost_usd": None,
+                         "tokens": {"input": 0, "output": 0}, "by_endpoint": [], "recent": []}
+
 FAKE_SESSION_ID = "11111111-1111-1111-1111-111111111111"
 
 FAKE_SESSION_RESPONSE_BODY = {
@@ -53,6 +56,9 @@ def _fake_handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json=FAKE_RESPONSE_BODY)
     if path == f"/api/v1/sessions/{FAKE_SESSION_ID}/estimate":
         return httpx.Response(200, json=FAKE_SESSION_RESPONSE_BODY)
+    if path == "/metrics/summary":
+        # El panel de monitorización lo pide en cada renderizado.
+        return httpx.Response(200, json=EMPTY_METRICS_SUMMARY)
     raise AssertionError(f"Llamada inesperada a {path}")
 
 
@@ -88,7 +94,8 @@ def test_streamlit_initial_render():
         assert len(at.text_area) == 5
         # type, detail, format, prompt version + search mode (grounded)
         # + sample, model and effort (agent) + sample (graph) + sample (agents)
-        assert len(at.selectbox) == 10
+        # + monitor window
+        assert len(at.selectbox) == 11
         assert len(at.sidebar) > 0
         assert at.session_state["session_id"] == FAKE_SESSION_ID
 
@@ -306,6 +313,7 @@ def test_grounded_tab_is_present_alongside_the_other_tabs():
         "🤖 Agente de estimación",
         "🕸️ Grafo de estimación",
         "👥 Agentes y revisión humana",
+        "📊 Monitor",
     ]
 
 
@@ -1125,3 +1133,46 @@ def test_agents_result_stays_visible_after_the_page_reruns():
 
     assert {m.label: m.value for m in at.metric}["Total estimado (h)"] == "172.5"
     assert len(backend.requests) == 1
+
+
+def _monitor_handler(summary: dict):
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/metrics/summary":
+            return httpx.Response(200, json=summary)
+        return _fake_handler(request)
+
+    return handler
+
+
+def _client_factory(handler):
+    def factory(*args, **kwargs):
+        kwargs.pop("base_url", None)
+        return _RealClient(transport=httpx.MockTransport(handler), **kwargs)
+
+    return factory
+
+
+def test_monitor_tab_shows_the_three_signals():
+    summary = {
+        "requests": 4, "errors": 1, "error_rate": 0.25,
+        "latency_ms": {"mean": 1150.0, "p95": 4000.0, "max": 4000.0},
+        "cost_usd": {"mean_per_request": 0.0075, "total": 0.03},
+        "tokens": {"input": 40, "output": 20},
+        "by_endpoint": [{"endpoint": "/estimate/grounded", "requests": 4, "errors": 1,
+                         "mean_latency_ms": 1150.0, "p95_latency_ms": 4000.0, "mean_cost_usd": 0.0075}],
+        "recent": [{"timestamp": "2026-01-01T00:00:00+00:00", "endpoint": "/estimate/grounded", "status": 200,
+                    "latency_ms": 100.0, "estimated_cost_usd": 0.01}],
+    }
+    with patch("httpx.Client", side_effect=_client_factory(_monitor_handler(summary))):
+        at = AppTest.from_file(APP_PATH).run()
+    assert not at.exception
+    values = {m.label: m.value for m in at.metric}
+    assert values["Tasa de error"] == "25.0%"
+    assert values["Latencia media / p95"] == "1150 / 4000 ms"
+    assert values["Coste por petición"] == "$0.0075"
+
+
+def test_monitor_tab_explains_when_there_is_no_data():
+    with patch("httpx.Client", side_effect=_mock_httpx_client):
+        at = AppTest.from_file(APP_PATH).run()
+    assert any("Todavía no hay peticiones" in i.value for i in at.info)

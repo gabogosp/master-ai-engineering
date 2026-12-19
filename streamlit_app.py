@@ -637,6 +637,90 @@ def build_review_decision(action: str, original: list[dict], hours: dict[str, fl
     return {"decision": decision, "component_hours": changed, "note": note.strip()}
 
 
+# --- Panel de monitorización ---
+EVAL_REPORTS_DIR = Path(__file__).parent / "evals" / "reports"
+MONITOR_WINDOWS = {"Última hora": 60, "Últimas 24 horas": 1440, "Últimos 7 días": 10080, "Todo": None}
+
+
+def fetch_metrics_summary(window_minutes: int | None) -> dict:
+    params = {"window_minutes": window_minutes} if window_minutes else {}
+    return _backend_request("GET", "/metrics/summary", params=params)
+
+
+def latest_eval_report() -> dict | None:
+    """El informe más reciente del conjunto de referencia (evals/run.py)."""
+    import json
+
+    try:
+        files = sorted(EVAL_REPORTS_DIR.glob("*.json"))
+        return json.loads(files[-1].read_text(encoding="utf-8")) if files else None
+    except (OSError, ValueError):
+        return None
+
+
+def render_monitor() -> None:
+    import pandas as pd
+
+    st.caption(
+        "Lo que ocurre en producción, petición a petición. Mide cuánto tarda, cuánto cuesta y cuántas "
+        "fallan; **no** mide si la estimación es buena: eso lo hace el conjunto de referencia (abajo)."
+    )
+    window_label = st.selectbox("Ventana", list(MONITOR_WINDOWS), index=1, key="monitor_window")
+    if st.button("Actualizar", key="monitor_refresh"):
+        st.rerun()
+
+    try:
+        summary = fetch_metrics_summary(MONITOR_WINDOWS[window_label])
+    except RuntimeError as exc:
+        st.error(str(exc))
+        summary = None
+
+    if summary is not None and summary["requests"] == 0:
+        st.info("Todavía no hay peticiones de estimación en esta ventana.")
+    elif summary is not None:
+        c1, c2, c3, c4 = st.columns(4)
+        c1.metric("Peticiones", summary["requests"])
+        c2.metric("Tasa de error", f"{summary['error_rate']:.1%}", help="Proporción de respuestas distintas de 200.")
+        c3.metric("Latencia media / p95", f"{summary['latency_ms']['mean']:.0f} / {summary['latency_ms']['p95']:.0f} ms")
+        c4.metric("Coste por petición", f"${summary['cost_usd']['mean_per_request']:.4f}", help=f"Total en la ventana: ${summary['cost_usd']['total']:.4f}")
+
+        recent = pd.DataFrame(summary["recent"])
+        recent["timestamp"] = pd.to_datetime(recent["timestamp"])
+        recent = recent.set_index("timestamp")
+        left, right = st.columns(2)
+        left.markdown("**Latencia por petición (ms)**")
+        left.line_chart(recent["latency_ms"])
+        right.markdown("**Coste por petición (USD)**")
+        right.line_chart(recent["estimated_cost_usd"])
+
+        st.markdown("**Por endpoint**")
+        st.dataframe(
+            pd.DataFrame(summary["by_endpoint"]).rename(
+                columns={"endpoint": "Endpoint", "requests": "Peticiones", "errors": "Errores",
+                         "mean_latency_ms": "Latencia media (ms)", "p95_latency_ms": "p95 (ms)",
+                         "mean_cost_usd": "Coste medio (USD)"}
+            ),
+            hide_index=True,
+            use_container_width=True,
+        )
+        st.caption(f"Tokens en la ventana: {summary['tokens']['input']:,} de entrada, {summary['tokens']['output']:,} de salida.")
+
+    st.divider()
+    st.subheader("Calidad: último informe del conjunto de referencia")
+    report = latest_eval_report()
+    if report is None:
+        st.info("No hay informes todavía. Se generan con `uv run python -m evals.run --http http://localhost:8000`.")
+        return
+    s = report["summary"]
+    q1, q2, q3, q4 = st.columns(4)
+    q1.metric("Acierto en rango", "—" if s["within_range_rate"] is None else f"{s['within_range_rate']:.0%}")
+    q2.metric("Error medio", "—" if s["mean_absolute_error_eur"] is None else f"{s['mean_absolute_error_eur']:,.0f} EUR")
+    q3.metric("Abstención correcta", {True: "Sí", False: "No", None: "—"}[s["abstention_correct"]])
+    q4.metric("Casos que pasan", f"{s['cases_passing']}/{s['cases']}")
+    st.caption(f"Generado {report['generated_at'][:19].replace('T', ' ')} UTC contra {report['target']}.")
+
+
+
 # --- Barra lateral: observabilidad de la última llamada (estimación rápida) ---
 with st.sidebar:
     st.header("🧠 Observabilidad")
@@ -653,7 +737,7 @@ render_prompt_preview(
 render_metrics(metrics_placeholder, st.session_state.get("last_metrics"))
 
 
-tab_quick, tab_conversation, tab_grounded, tab_agent, tab_graph, tab_agents = st.tabs(
+tab_quick, tab_conversation, tab_grounded, tab_agent, tab_graph, tab_agents, tab_monitor = st.tabs(
     [
         "⚡ Estimación rápida",
         "💬 Conversación",
@@ -661,6 +745,7 @@ tab_quick, tab_conversation, tab_grounded, tab_agent, tab_graph, tab_agents = st
         "🤖 Agente de estimación",
         "🕸️ Grafo de estimación",
         "👥 Agentes y revisión humana",
+        "📊 Monitor",
     ]
 )
 
@@ -1125,3 +1210,7 @@ with tab_agents:
             except RuntimeError as exc:
                 st.session_state.agents_outcome = {"error": str(exc)}
         st.rerun()
+
+# --- Pestaña 7: monitorización ---
+with tab_monitor:
+    render_monitor()
